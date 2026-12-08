@@ -100,3 +100,45 @@ and server are clearly not the limit at low concurrency.
 **Load split:** 29.6% / 35.4% / 35.0% across the three nodes. The ring's split depends on the node
 addresses being hashed; this set of addresses lands ~5 points below a third on one node. Worth
 checking whether more virtual nodes evens it out (only matters if one node saturates first).
+
+---
+
+## Phase 3: first multi-machine run on AWS (2026-12-08)
+
+**Setup:** 4 × `c7i-flex.large` (2 vCPUs each; the largest type a Free-plan account may launch),
+Amazon Linux 2023, us-east-2a, same subnet (flex types don't support cluster placement groups).
+3 nodes + 1 separate client machine. `aws/leaderboard/` scripts (local only). Single sweep, 300k
+requests per phase. CSV: `results/ec2/aws-separate-20261208-121316.csv`.
+
+| Conns | Throughput (ops/s) | Avg latency | p99 | Errors |
+|---|---|---|---|---|
+| 1 | 8,054 | 0.124 ms | 0.368 ms | 0 |
+| 3 | 25,033 | 0.119 ms | 0.323 ms | 0 |
+| 8 | 59,284 | 0.134 ms | 0.355 ms | 0 |
+| 16 | 109,808 | 0.144 ms | 0.347 ms | 0 |
+| 32 | 188,915 | 0.168 ms | 0.420 ms | 0 |
+| 64 | 288,725 | 0.218 ms | 0.537 ms | 0 |
+| **128** | **329,352** | **0.381 ms** | 1.112 ms | 0 |
+| 256 | 304,505 | 0.821 ms | 3.330 ms | 0 |
+| 512 | 277,086 | 1.826 ms | 3.647 ms | 0 |
+
+Repeat at 128 conns, 3M requests per phase: **307,242 ops/s, 0.414 ms avg, 0 errors in 6M requests.**
+
+**Findings**
+
+- **Real round trip ≈ 0.10–0.12 ms** per request on one connection (p50 0.10 ms). Throughput grows
+  almost linearly with connections up to ~32–64 while latency barely moves: exactly the closed-loop
+  model.
+- **The knee on these machines is ~64–128 connections.** Past it, throughput drops and latency
+  doubles with each doubling of connections.
+- **Bottleneck = the 2-vCPU client machine.** During the 128-conn run (`mpstat`): client 92% busy
+  (22% user, 48% sys, 23% softirq), kv1 52% busy. ~80% of the client's CPU is the Linux network
+  stack, not our code: about **6 µs of client CPU per request**, matching the Phase 2 estimate.
+- `ping` is misleading here (0.275 ms vs 0.10 ms real): with one ping every 0.2 s the idle CPUs go
+  into deep sleep. Removed from the AWS script.
+- Little's law holds: 128 ÷ 307k ops/s = 0.417 ms vs 0.414 ms measured.
+
+**What this means for 64-core lab machines:** the client's work is spread over 64 cores instead
+of 2, so the knee should move to many more connections and much higher throughput. How far
+depends on how well the kernel's network processing spreads across cores and on the network
+card's packet rate, which only a run on big machines will show.
