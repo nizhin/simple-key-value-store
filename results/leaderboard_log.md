@@ -65,3 +65,38 @@ excluding system calls.
 **Smoke test:** a naive Python client (`struct` + 3 `recv` calls per GET) over loopback on
 one connection: **~37 µs per round trip** (≈27k ops/s from one connection), versus 1.25 ms for the
 baseline.
+
+---
+
+## Phase 2: Go client, first runs on the Mac (2026-12-08)
+
+**Setup:** `bin/kvserver` × 3 on `127.0.0.1:7001–7003` + `bin/kvbench`, all on the M1 Pro over loopback.
+SET phase then GET phase (every value checked), values `value_<i>`. Single runs (sweep), so
+treat ±5% as noise.
+
+| Conns | Throughput (ops/s, both phases) | Avg latency | p99 | Errors |
+|---|---|---|---|---|
+| 1 | 26,027 | 0.038 ms | 0.076 ms | 0 |
+| 3 | **39,483** | **0.076 ms** | 0.140 ms | 0 |
+| 8 | 57,357 | 0.139 ms | 0.260 ms | 0 |
+| 16 | 62,754 | 0.254 ms | 0.646 ms | 0 |
+| 32 | 68,111 | 0.469 ms | 0.645 ms | 0 |
+| 64 | 64,560 | 0.989 ms | 2.084 ms | 0 |
+| 128 | 64,598 | 1.977 ms | 4.872 ms | 0 |
+
+Long run at 32 conns (2M requests per phase): **65,542 ops/s, 0.488 ms avg, 0 errors in 4M requests.**
+
+**Where the time goes (during the 32-conn run):** the whole machine is 97% busy, **66% of it in
+the kernel** (`top`: 31% user, 66% sys). Our processes use only ~4.5 of the 8 cores (client ~1.5–1.8,
+each server ~0.7–0.95); the rest is macOS loopback networking. So on one Mac the OS network stack
+is the ceiling, at ~65k ops/s from ~16 connections on. Adding connections past that only adds
+latency (Little's law: 128 conns ÷ 65k ops/s ≈ 2 ms). This says nothing about the
+multi-machine setup, where each machine has 64 cores and the client and nodes don't share a kernel.
+
+**Comparison with last year:** with the same 3 connections, 39.5k ops/s at 0.076 ms, versus the
+record of 36.2k at 0.08 ms. Not a fair comparison (loopback vs a real network), but the client
+and server are clearly not the limit at low concurrency.
+
+**Load split:** 29.6% / 35.4% / 35.0% across the three nodes. The ring's split depends on the node
+addresses being hashed; this set of addresses lands ~5 points below a third on one node. Worth
+checking whether more virtual nodes evens it out (only matters if one node saturates first).

@@ -146,11 +146,17 @@ func ReadResponse(r *bufio.Reader, op byte, buf []byte) (status byte, value []by
 	if op != OpGet || status != StatusOK {
 		return status, nil, nil
 	}
-	var hdr [4]byte
-	if err = readBody(r, hdr[:]); err != nil {
+	// Read the length straight out of the reader's buffer. A local [4]byte
+	// passed to io.ReadFull would escape to the heap: one allocation per GET.
+	hdr, err := r.Peek(4)
+	if err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		return 0, nil, err
 	}
-	n := binary.BigEndian.Uint32(hdr[:])
+	n := binary.BigEndian.Uint32(hdr)
+	r.Discard(4)
 	if n > MaxValueLen {
 		return 0, nil, ErrValueTooLarge
 	}
