@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"bufio"
@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"simple-key-value-store/internal/protocol"
+	"simple-key-value-store/internal/store"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +21,7 @@ func startServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(NewStore(16))
+	srv := New(store.New(16))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	t.Cleanup(func() {
@@ -51,10 +53,10 @@ func dial(t *testing.T, addr string) *testClient {
 
 // try sends one request and reads its reply. Safe to call from any goroutine.
 func (c *testClient) try(op byte, key, value string) (byte, string, error) {
-	if _, err := c.conn.Write(appendRequest(nil, op, []byte(key), []byte(value))); err != nil {
+	if _, err := c.conn.Write(protocol.AppendRequest(nil, op, []byte(key), []byte(value))); err != nil {
 		return 0, "", err
 	}
-	status, v, err := readResponse(c.r, op)
+	status, v, err := protocol.ReadResponse(c.r, op, nil)
 	return status, string(v), err
 }
 
@@ -71,7 +73,7 @@ func (c *testClient) do(op byte, key, value string) (byte, string) {
 func TestServerSetGet(t *testing.T) {
 	c := dial(t, startServer(t))
 
-	if status, _ := c.do(OpGet, "k", ""); status != StatusNotFound {
+	if status, _ := c.do(protocol.OpGet, "k", ""); status != protocol.StatusNotFound {
 		t.Errorf("GET before SET: status %d, want NOT_FOUND", status)
 	}
 	cases := []struct{ key, value string }{
@@ -79,14 +81,14 @@ func TestServerSetGet(t *testing.T) {
 		{"k", "v2"}, // overwrite
 		{"empty", ""},
 		{"bin\x00", "\x00\xff\x00"},
-		{"big", strings.Repeat("x", MaxValueLen)}, // larger than the connection buffers
+		{"big", strings.Repeat("x", protocol.MaxValueLen)}, // larger than the connection buffers
 	}
 	for _, tc := range cases {
-		if status, _ := c.do(OpSet, tc.key, tc.value); status != StatusOK {
+		if status, _ := c.do(protocol.OpSet, tc.key, tc.value); status != protocol.StatusOK {
 			t.Errorf("SET %q: status %d, want OK", tc.key, status)
 		}
-		status, got := c.do(OpGet, tc.key, "")
-		if status != StatusOK || got != tc.value {
+		status, got := c.do(protocol.OpGet, tc.key, "")
+		if status != protocol.StatusOK || got != tc.value {
 			t.Errorf("GET %q: status %d, value %.20q; want OK, %.20q", tc.key, status, got, tc.value)
 		}
 	}
@@ -95,8 +97,8 @@ func TestServerSetGet(t *testing.T) {
 // All connections share one store.
 func TestServerSharedAcrossConnections(t *testing.T) {
 	addr := startServer(t)
-	dial(t, addr).do(OpSet, "k", "v")
-	if status, v := dial(t, addr).do(OpGet, "k", ""); status != StatusOK || v != "v" {
+	dial(t, addr).do(protocol.OpSet, "k", "v")
+	if status, v := dial(t, addr).do(protocol.OpGet, "k", ""); status != protocol.StatusOK || v != "v" {
 		t.Errorf("GET on a second connection: status %d, value %q", status, v)
 	}
 }
@@ -104,7 +106,7 @@ func TestServerSharedAcrossConnections(t *testing.T) {
 // A malformed request gets an ERR reply, then the server closes the connection.
 func TestServerRejectsMalformedRequest(t *testing.T) {
 	addr := startServer(t)
-	tooLarge := []byte{OpSet, 0, 1, 'k', 0xff, 0xff, 0xff, 0xff}
+	tooLarge := []byte{protocol.OpSet, 0, 1, 'k', 0xff, 0xff, 0xff, 0xff}
 	for name, frame := range map[string][]byte{
 		"unknown op":      {9, 0, 1, 'k'},
 		"value too large": tooLarge,
@@ -115,7 +117,7 @@ func TestServerRejectsMalformedRequest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if !bytes.Equal(reply, []byte{StatusErr}) {
+		if !bytes.Equal(reply, []byte{protocol.StatusErr}) {
 			t.Errorf("%s: got reply % x then close, want 02 then close", name, reply)
 		}
 	}
@@ -131,11 +133,11 @@ func TestServerConcurrentClients(t *testing.T) {
 		wg.Go(func() {
 			for i := range ops {
 				key := fmt.Sprintf("c%d_k%d", id, i)
-				if status, _, err := c.try(OpSet, key, key+"_v"); err != nil || status != StatusOK {
+				if status, _, err := c.try(protocol.OpSet, key, key+"_v"); err != nil || status != protocol.StatusOK {
 					t.Errorf("SET %s: status %d, err %v", key, status, err)
 					return
 				}
-				if status, v, err := c.try(OpGet, key, ""); err != nil || status != StatusOK || v != key+"_v" {
+				if status, v, err := c.try(protocol.OpGet, key, ""); err != nil || status != protocol.StatusOK || v != key+"_v" {
 					t.Errorf("GET %s: status %d, value %q, err %v", key, status, v, err)
 					return
 				}
@@ -151,12 +153,12 @@ func TestServerClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := NewServer(NewStore(1))
+	srv := New(store.New(1))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 
 	c := dial(t, ln.Addr().String())
-	c.do(OpSet, "k", "v") // make sure the connection is being served
+	c.do(protocol.OpSet, "k", "v") // make sure the connection is being served
 	srv.Close()
 
 	if err := <-done; err != nil {
@@ -182,20 +184,20 @@ func (l *loopReader) Read(p []byte) (int, error) {
 // Benchmarks of the full per-request server path (decode, store, encode,
 // flush) without a network, to see its CPU cost and allocations.
 func BenchmarkServeGet(b *testing.B) {
-	benchServe(b, appendRequest(nil, OpGet, []byte("key_12345"), nil))
+	benchServe(b, protocol.AppendRequest(nil, protocol.OpGet, []byte("key_12345"), nil))
 }
 
 func BenchmarkServeSet(b *testing.B) {
-	benchServe(b, appendRequest(nil, OpSet, []byte("key_12345"), []byte("value_12345")))
+	benchServe(b, protocol.AppendRequest(nil, protocol.OpSet, []byte("key_12345"), []byte("value_12345")))
 }
 
 func benchServe(b *testing.B, request []byte) {
-	store := NewStore(256)
-	store.Set([]byte("key_12345"), []byte("value_12345"))
+	st := store.New(256)
+	st.Set([]byte("key_12345"), []byte("value_12345"))
 	sess := &session{
-		req:   newRequestReader(bufio.NewReaderSize(&loopReader{data: request}, connBufferSize)),
+		req:   protocol.NewRequestReader(bufio.NewReaderSize(&loopReader{data: request}, connBufferSize)),
 		w:     bufio.NewWriterSize(io.Discard, connBufferSize),
-		store: store,
+		store: st,
 	}
 	b.ReportAllocs()
 	for b.Loop() {

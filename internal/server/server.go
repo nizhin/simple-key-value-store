@@ -1,10 +1,14 @@
-package main
+// Package server serves the KV protocol over TCP.
+package server
 
 import (
 	"bufio"
 	"errors"
 	"net"
 	"sync"
+
+	"simple-key-value-store/internal/protocol"
+	"simple-key-value-store/internal/store"
 )
 
 // connBufferSize is the size of each connection's read and write buffers.
@@ -12,13 +16,13 @@ import (
 // plenty; larger values still work (they're read straight through).
 const connBufferSize = 16 << 10
 
-// Server serves the KV protocol over TCP, one goroutine per connection.
+// Server serves one store, one goroutine per connection.
 //
 // Go's runtime multiplexes those goroutines over epoll (Linux) or kqueue
 // (macOS), so this gets the efficiency of an event-driven server while the
 // code reads like simple blocking I/O, and it runs on every CPU core.
 type Server struct {
-	store *Store
+	store *store.Store
 
 	mu     sync.Mutex // guards the fields below; never taken per request
 	ln     net.Listener
@@ -27,8 +31,8 @@ type Server struct {
 	wg     sync.WaitGroup // one count per running connection goroutine
 }
 
-func NewServer(store *Store) *Server {
-	return &Server{store: store, conns: make(map[net.Conn]struct{})}
+func New(st *store.Store) *Server {
+	return &Server{store: st, conns: make(map[net.Conn]struct{})}
 }
 
 // Serve accepts connections on ln until Close is called, then returns nil.
@@ -115,16 +119,16 @@ func (s *Server) handle(c net.Conn) {
 // session holds the per-connection state: buffered I/O and the reused
 // request buffer. Nothing in it is shared with other connections.
 type session struct {
-	req   *requestReader
+	req   *protocol.RequestReader
 	w     *bufio.Writer
-	store *Store
+	store *store.Store
 }
 
-func newSession(c net.Conn, store *Store) *session {
+func newSession(c net.Conn, st *store.Store) *session {
 	return &session{
-		req:   newRequestReader(bufio.NewReaderSize(c, connBufferSize)),
+		req:   protocol.NewRequestReader(bufio.NewReaderSize(c, connBufferSize)),
 		w:     bufio.NewWriterSize(c, connBufferSize),
-		store: store,
+		store: st,
 	}
 }
 
@@ -132,26 +136,26 @@ func newSession(c net.Conn, store *Store) *session {
 // means the connection is finished (closed by the client, broken, or sent a
 // malformed request) and should be closed.
 func (s *session) serveOne() error {
-	op, key, value, err := s.req.next()
+	op, key, value, err := s.req.Next()
 	if err != nil {
-		if errors.Is(err, errUnknownOp) || errors.Is(err, errValueTooLarge) {
+		if errors.Is(err, protocol.ErrUnknownOp) || errors.Is(err, protocol.ErrValueTooLarge) {
 			// Tell the client why, then hang up: after a malformed request
 			// there's no reliable way to find where the next one starts.
-			s.w.WriteByte(StatusErr)
+			s.w.WriteByte(protocol.StatusErr)
 			s.w.Flush()
 		}
 		return err
 	}
 
 	switch op {
-	case OpSet:
+	case protocol.OpSet:
 		s.store.Set(key, value)
-		err = writeStatus(s.w, StatusOK)
-	case OpGet:
+		err = protocol.WriteStatus(s.w, protocol.StatusOK)
+	case protocol.OpGet:
 		if v, ok := s.store.Get(key); ok {
-			err = writeValue(s.w, v)
+			err = protocol.WriteValue(s.w, v)
 		} else {
-			err = writeStatus(s.w, StatusNotFound)
+			err = protocol.WriteStatus(s.w, protocol.StatusNotFound)
 		}
 	}
 	if err != nil {

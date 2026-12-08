@@ -1,4 +1,4 @@
-package main
+package protocol
 
 import (
 	"bufio"
@@ -10,51 +10,18 @@ import (
 	"testing"
 )
 
-// Client-side helpers: the encoding the benchmark client performs, written
-// in Go so the tests can talk to the server.
-
-// appendRequest encodes one request onto dst. value is ignored for GET.
-func appendRequest(dst []byte, op byte, key, value []byte) []byte {
-	dst = append(dst, op)
-	dst = binary.BigEndian.AppendUint16(dst, uint16(len(key)))
-	dst = append(dst, key...)
-	if op == OpSet {
-		dst = binary.BigEndian.AppendUint32(dst, uint32(len(value)))
-		dst = append(dst, value...)
-	}
-	return dst
+func readerOf(b []byte) *RequestReader {
+	return NewRequestReader(bufio.NewReader(bytes.NewReader(b)))
 }
 
-// readResponse reads the response to a request with the given op.
-func readResponse(r *bufio.Reader, op byte) (status byte, value []byte, err error) {
-	status, err = r.ReadByte()
-	if err != nil {
-		return 0, nil, err
-	}
-	if op != OpGet || status != StatusOK {
-		return status, nil, nil
-	}
-	var n [4]byte
-	if _, err = io.ReadFull(r, n[:]); err != nil {
-		return 0, nil, err
-	}
-	value = make([]byte, binary.BigEndian.Uint32(n[:]))
-	_, err = io.ReadFull(r, value)
-	return status, value, err
-}
-
-func readerOf(b []byte) *requestReader {
-	return newRequestReader(bufio.NewReader(bytes.NewReader(b)))
-}
-
-// The exact bytes on the wire. The Python client must produce the same.
+// The exact bytes on the wire. Any client in any language must produce these.
 func TestRequestWireFormat(t *testing.T) {
-	set := appendRequest(nil, OpSet, []byte("ab"), []byte("xyz"))
+	set := AppendRequest(nil, OpSet, []byte("ab"), []byte("xyz"))
 	wantSet := []byte{0x01, 0x00, 0x02, 'a', 'b', 0x00, 0x00, 0x00, 0x03, 'x', 'y', 'z'}
 	if !bytes.Equal(set, wantSet) {
 		t.Errorf("SET encodes as % x, want % x", set, wantSet)
 	}
-	get := appendRequest(nil, OpGet, []byte("ab"), nil)
+	get := AppendRequest(nil, OpGet, []byte("ab"), []byte("ignored"))
 	wantGet := []byte{0x02, 0x00, 0x02, 'a', 'b'}
 	if !bytes.Equal(get, wantGet) {
 		t.Errorf("GET encodes as % x, want % x", get, wantGet)
@@ -64,10 +31,10 @@ func TestRequestWireFormat(t *testing.T) {
 func TestResponseWireFormat(t *testing.T) {
 	var buf bytes.Buffer
 	w := bufio.NewWriter(&buf)
-	writeStatus(w, StatusOK)
-	writeStatus(w, StatusNotFound)
-	writeValue(w, []byte("xyz"))
-	writeValue(w, []byte{})
+	WriteStatus(w, StatusOK)
+	WriteStatus(w, StatusNotFound)
+	WriteValue(w, []byte("xyz"))
+	WriteValue(w, []byte{})
 	w.Flush()
 	want := []byte{
 		0x00,                                        // SET reply
@@ -98,12 +65,12 @@ func TestRequestRoundTrip(t *testing.T) {
 	}
 	var stream []byte
 	for _, r := range reqs {
-		stream = appendRequest(stream, r.op, []byte(r.key), []byte(r.value))
+		stream = AppendRequest(stream, r.op, []byte(r.key), []byte(r.value))
 	}
 
 	rr := readerOf(stream)
 	for i, want := range reqs {
-		op, key, value, err := rr.next()
+		op, key, value, err := rr.Next()
 		if err != nil {
 			t.Fatalf("request %d: %v", i, err)
 		}
@@ -115,7 +82,7 @@ func TestRequestRoundTrip(t *testing.T) {
 			t.Errorf("request %d: GET returned a non-nil value", i)
 		}
 	}
-	if _, _, _, err := rr.next(); err != io.EOF {
+	if _, _, _, err := rr.Next(); err != io.EOF {
 		t.Errorf("after the last request: got %v, want io.EOF", err)
 	}
 }
@@ -124,15 +91,15 @@ func TestRequestRoundTrip(t *testing.T) {
 // io.ErrUnexpectedEOF; one that closes between requests as io.EOF.
 func TestRequestTruncated(t *testing.T) {
 	frames := map[string][]byte{
-		"SET": appendRequest(nil, OpSet, []byte("key"), []byte("value")),
-		"GET": appendRequest(nil, OpGet, []byte("key"), nil),
+		"SET": AppendRequest(nil, OpSet, []byte("key"), []byte("value")),
+		"GET": AppendRequest(nil, OpGet, []byte("key"), nil),
 	}
 	for name, frame := range frames {
-		if _, _, _, err := readerOf(nil).next(); err != io.EOF {
+		if _, _, _, err := readerOf(nil).Next(); err != io.EOF {
 			t.Errorf("%s, 0 bytes: got %v, want io.EOF", name, err)
 		}
 		for n := 1; n < len(frame); n++ {
-			_, _, _, err := readerOf(frame[:n]).next()
+			_, _, _, err := readerOf(frame[:n]).Next()
 			if err != io.ErrUnexpectedEOF {
 				t.Errorf("%s cut to %d of %d bytes: got %v, want io.ErrUnexpectedEOF", name, n, len(frame), err)
 			}
@@ -142,9 +109,9 @@ func TestRequestTruncated(t *testing.T) {
 
 func TestRequestUnknownOp(t *testing.T) {
 	for _, op := range []byte{0, 3, 255} {
-		_, _, _, err := readerOf([]byte{op, 0, 1, 'k'}).next()
-		if !errors.Is(err, errUnknownOp) {
-			t.Errorf("op %d: got %v, want errUnknownOp", op, err)
+		_, _, _, err := readerOf([]byte{op, 0, 1, 'k'}).Next()
+		if !errors.Is(err, ErrUnknownOp) {
+			t.Errorf("op %d: got %v, want ErrUnknownOp", op, err)
 		}
 	}
 }
@@ -153,13 +120,66 @@ func TestRequestUnknownOp(t *testing.T) {
 func TestRequestValueTooLarge(t *testing.T) {
 	frame := []byte{OpSet, 0, 1, 'k'}
 	frame = binary.BigEndian.AppendUint32(frame, MaxValueLen+1)
-	if _, _, _, err := readerOf(frame).next(); !errors.Is(err, errValueTooLarge) {
-		t.Errorf("got %v, want errValueTooLarge", err)
+	if _, _, _, err := readerOf(frame).Next(); !errors.Is(err, ErrValueTooLarge) {
+		t.Errorf("got %v, want ErrValueTooLarge", err)
 	}
 
 	// Exactly MaxValueLen is allowed.
-	frame = appendRequest(nil, OpSet, []byte("k"), make([]byte, MaxValueLen))
-	if _, _, v, err := readerOf(frame).next(); err != nil || len(v) != MaxValueLen {
+	frame = AppendRequest(nil, OpSet, []byte("k"), make([]byte, MaxValueLen))
+	if _, _, v, err := readerOf(frame).Next(); err != nil || len(v) != MaxValueLen {
 		t.Errorf("value of MaxValueLen: got len %d, err %v", len(v), err)
+	}
+}
+
+// ReadResponse decodes what WriteStatus and WriteValue produce, and reuses
+// the caller's buffer.
+func TestReadResponse(t *testing.T) {
+	var stream bytes.Buffer
+	w := bufio.NewWriter(&stream)
+	WriteStatus(w, StatusOK)       // reply to a SET
+	WriteValue(w, []byte("hello")) // GET hit
+	WriteStatus(w, StatusNotFound) // GET miss
+	WriteValue(w, []byte("hi"))    // GET hit, shorter value
+	WriteStatus(w, StatusErr)      // error
+	w.Flush()
+	r := bufio.NewReader(&stream)
+
+	type want struct {
+		op, status byte
+		value      string
+	}
+	buf := make([]byte, 0, 64)
+	for i, wt := range []want{
+		{OpSet, StatusOK, ""},
+		{OpGet, StatusOK, "hello"},
+		{OpGet, StatusNotFound, ""},
+		{OpGet, StatusOK, "hi"},
+		{OpGet, StatusErr, ""},
+	} {
+		status, value, err := ReadResponse(r, wt.op, buf)
+		if err != nil || status != wt.status || string(value) != wt.value {
+			t.Errorf("response %d: got status %d, value %q, err %v; want status %d, value %q",
+				i, status, value, err, wt.status, wt.value)
+		}
+		if value != nil && &value[:1][0] != &buf[:1][0] {
+			t.Errorf("response %d: value was not read into the caller's buffer", i)
+		}
+	}
+	if _, _, err := ReadResponse(r, OpGet, buf); err != io.EOF {
+		t.Errorf("after the last response: got %v, want io.EOF", err)
+	}
+}
+
+func TestReadResponseTruncated(t *testing.T) {
+	var stream bytes.Buffer
+	w := bufio.NewWriter(&stream)
+	WriteValue(w, []byte("hello"))
+	w.Flush()
+	full := stream.Bytes()
+	for n := 1; n < len(full); n++ {
+		_, _, err := ReadResponse(bufio.NewReader(bytes.NewReader(full[:n])), OpGet, nil)
+		if err != io.ErrUnexpectedEOF {
+			t.Errorf("cut to %d of %d bytes: got %v, want io.ErrUnexpectedEOF", n, len(full), err)
+		}
 	}
 }

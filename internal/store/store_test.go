@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"fmt"
@@ -9,14 +9,14 @@ import (
 )
 
 func TestStoreGetMissing(t *testing.T) {
-	s := NewStore(4)
+	s := New(4)
 	if v, ok := s.Get([]byte("nope")); ok || v != nil {
 		t.Errorf("Get of a missing key = %q, %v; want nil, false", v, ok)
 	}
 }
 
 func TestStoreSetGetOverwrite(t *testing.T) {
-	s := NewStore(4)
+	s := New(4)
 	s.Set([]byte("k"), []byte("v1"))
 	if v, ok := s.Get([]byte("k")); !ok || string(v) != "v1" {
 		t.Fatalf("Get = %q, %v; want v1, true", v, ok)
@@ -32,7 +32,7 @@ func TestStoreSetGetOverwrite(t *testing.T) {
 
 // An empty value is a value: the key exists.
 func TestStoreEmptyValue(t *testing.T) {
-	s := NewStore(4)
+	s := New(4)
 	s.Set([]byte("k"), nil)
 	if v, ok := s.Get([]byte("k")); !ok || len(v) != 0 {
 		t.Errorf("Get = %q, %v; want empty, true", v, ok)
@@ -42,7 +42,7 @@ func TestStoreEmptyValue(t *testing.T) {
 // The server reuses its read buffer for the next request, so Set must copy
 // both the key and the value.
 func TestStoreSetCopies(t *testing.T) {
-	s := NewStore(4)
+	s := New(4)
 	key, value := []byte("key"), []byte("value")
 	s.Set(key, value)
 	copy(key, "XXX")
@@ -54,8 +54,8 @@ func TestStoreSetCopies(t *testing.T) {
 
 func TestStoreShardCountIsPowerOfTwo(t *testing.T) {
 	for n, want := range map[int]int{0: 1, 1: 1, 3: 4, 256: 256, 257: 512} {
-		if got := len(NewStore(n).shards); got != want {
-			t.Errorf("NewStore(%d) has %d shards, want %d", n, got, want)
+		if got := len(New(n).shards); got != want {
+			t.Errorf("New(%d) has %d shards, want %d", n, got, want)
 		}
 	}
 }
@@ -69,7 +69,7 @@ func TestShardSize(t *testing.T) {
 
 // Keys spread over all shards, so no single lock gets most of the traffic.
 func TestStoreSpreadsKeys(t *testing.T) {
-	s := NewStore(256)
+	s := New(256)
 	const keys = 100_000
 	for i := range keys {
 		s.Set([]byte(fmt.Sprintf("key_%d", i)), nil)
@@ -85,7 +85,7 @@ func TestStoreSpreadsKeys(t *testing.T) {
 // Many goroutines reading and writing at once. Run with -race to check the
 // locking; also checks that no write is lost.
 func TestStoreConcurrent(t *testing.T) {
-	s := NewStore(8) // few shards, so goroutines collide often
+	s := New(8) // few shards, so goroutines collide often
 	const workers, perWorker = 16, 2000
 	var wg sync.WaitGroup
 	for w := range workers {
@@ -109,7 +109,7 @@ func TestStoreConcurrent(t *testing.T) {
 }
 
 func BenchmarkStoreGet(b *testing.B) {
-	s := NewStore(256)
+	s := New(256)
 	key := []byte("key_12345")
 	s.Set(key, []byte("value_12345"))
 	b.ReportAllocs()
@@ -119,7 +119,7 @@ func BenchmarkStoreGet(b *testing.B) {
 }
 
 func BenchmarkStoreSet(b *testing.B) {
-	s := NewStore(256)
+	s := New(256)
 	key, value := []byte("key_12345"), []byte("value_12345")
 	b.ReportAllocs()
 	for b.Loop() {
@@ -132,7 +132,7 @@ func BenchmarkStoreGetParallel(b *testing.B) { benchStoreParallel(b, false) }
 func BenchmarkStoreSetParallel(b *testing.B) { benchStoreParallel(b, true) }
 
 func benchStoreParallel(b *testing.B, set bool) {
-	s := NewStore(256)
+	s := New(256)
 	keys := make([][]byte, 1024)
 	for i := range keys {
 		keys[i] = []byte(fmt.Sprintf("key_%d", i))

@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"bytes"
@@ -7,9 +7,7 @@ import (
 	"unsafe"
 )
 
-// Store is an in-memory key-value map, safe for concurrent use. Nothing is
-// persisted: the assignment allows it, and skipping the disk is what lets a
-// request take microseconds instead of milliseconds.
+// Store is an in-memory key-value map, safe for concurrent use.
 //
 // Go maps can't be used from several goroutines at once without a lock, and
 // one lock around one map would make every connection wait for it. So the
@@ -37,8 +35,8 @@ type shard struct {
 	_ [128 - unsafe.Sizeof(sync.RWMutex{}) - unsafe.Sizeof(map[string][]byte(nil))]byte
 }
 
-// NewStore returns an empty store with n shards, rounded up to a power of two.
-func NewStore(n int) *Store {
+// New returns an empty store with n shards, rounded up to a power of two.
+func New(n int) *Store {
 	size := 1
 	for size < n {
 		size *= 2

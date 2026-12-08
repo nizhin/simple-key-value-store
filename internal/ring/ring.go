@@ -1,4 +1,4 @@
-package main
+package ring
 
 import (
 	"hash/fnv"
@@ -15,7 +15,8 @@ type Ring struct {
 	owners map[uint64]string // position -> real node name
 }
 
-func NewRing(vnodes int) *Ring {
+// New returns an empty ring that places each node at vnodes points.
+func New(vnodes int) *Ring {
 	return &Ring{vnodes: vnodes, owners: make(map[uint64]string)}
 }
 

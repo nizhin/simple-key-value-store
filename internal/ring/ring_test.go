@@ -1,4 +1,4 @@
-package main
+package ring
 
 import (
 	"strconv"
@@ -7,7 +7,7 @@ import (
 
 // newTestRing builds a ring with the given nodes. Shared setup so each test stays short.
 func newTestRing(vnodes int, nodes ...string) *Ring {
-	r := NewRing(vnodes)
+	r := New(vnodes)
 	for _, n := range nodes {
 		r.Add(n)
 	}
@@ -16,7 +16,7 @@ func newTestRing(vnodes int, nodes ...string) *Ring {
 
 // TestRingEmpty: an empty ring must return "" instead of panicking.
 func TestRingEmpty(t *testing.T) {
-	r := NewRing(150)
+	r := New(150)
 	if got := r.Get("anything"); got != "" {
 		t.Fatalf("empty ring: Get = %q, want \"\"", got)
 	}
