@@ -39,3 +39,29 @@ Client and all servers on the same machine, over loopback.
 `LISTEN_ADDR=127.0.0.1:808N DATA_FILE=... LOG_REQUESTS=false` and the router with
 `ROLE=router LISTEN_ADDR=127.0.0.1:8080 NODES=127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083`,
 then run the scripts in `baseline/` (they need `pip install requests`).
+
+---
+
+## Phase 1: Go server microbenchmarks (2026-12-07)
+
+`go test -bench . -benchmem ./server`, no network. This is the server's CPU cost per request,
+excluding system calls.
+
+| Benchmark | Time per op | Allocations per op |
+|---|---|---|
+| Full GET path (decode → store → encode → flush) | 41 ns | **0** |
+| Full SET path | 83 ns | 2 (copy of key and value; unavoidable for a new key) |
+| Store GET alone | 17 ns | 0 |
+| Store SET alone | 42 ns | 2 |
+
+- The server's own work is ~0.04–0.08 µs per request. The network round trip (system calls,
+  waking the goroutine) will cost microseconds, so **the store is not the bottleneck**.
+- Parallel store GETs only scale ~2× on 8 cores. Even a read lock writes to shared memory (the
+  reader count), so each shard's lock moves between cores. That's tens of ns, far below the
+  network cost; revisit only if profiling shows it.
+- (A first version of the parallel benchmark had every goroutine walk the keys in the same order,
+  so they all hit the same shard at once. Fixed by giving each goroutine its own starting point.)
+
+**Smoke test:** a naive Python client (`struct` + 3 `recv` calls per GET) over loopback on
+one connection: **~37 µs per round trip** (≈27k ops/s from one connection), versus 1.25 ms for the
+baseline.
