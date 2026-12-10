@@ -7,21 +7,21 @@ type Result struct {
 	Config Config
 	Set    Phase
 	Get    Phase
-	Total  Phase // both phases together
+	Total  Phase
 }
 
-// Phase holds the measurements of one phase (or of several combined).
+// Phase holds the measurements of one phase, or of several combined.
 type Phase struct {
 	Name       string
-	Ops        int           // requests sent, successful or not
-	Errors     int           // requests that failed (I/O error, wrong status or wrong value)
-	Elapsed    time.Duration // wall time from the start signal until the last worker finished
-	Latencies  Histogram     // latencies of the successful requests
-	PerNode    []int         // requests sent to each node, in Config.Nodes order
-	FirstError string        // description of the first failure, if any
+	Ops        int           // requests sent
+	Errors     int           // failed requests (I/O error, wrong status or wrong value)
+	Elapsed    time.Duration // until the last worker finished
+	Latencies  Histogram     // successful requests only
+	PerNode    []int         // requests per node, in Config.Nodes order
+	FirstError string
 }
 
-// Throughput is successful requests per second. Failed requests don't count.
+// Throughput is successful requests per second.
 func (p *Phase) Throughput() float64 {
 	if p.Elapsed <= 0 {
 		return 0
@@ -37,11 +37,8 @@ func (p *Phase) ErrorRate() float64 {
 	return 100 * float64(p.Errors) / float64(p.Ops)
 }
 
-// AvgLatency is the exact mean latency of the successful requests.
 func (p *Phase) AvgLatency() time.Duration { return p.Latencies.Mean() }
 
-// Percentile returns the latency that a fraction q (0 < q ≤ 1) of successful
-// requests stayed at or below, to within ~1.6% (see Histogram).
 func (p *Phase) Percentile(q float64) time.Duration { return p.Latencies.Percentile(q) }
 
 // combine merges phases that ran one after the other.

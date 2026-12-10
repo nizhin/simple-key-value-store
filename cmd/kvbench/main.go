@@ -1,10 +1,5 @@
-// Command kvbench benchmarks a KV cluster: it sends SET then GET requests to
-// every node, verifies each reply, and reports throughput, latency and errors.
-//
-// It replaces the provided benchmark.py (kept with its bugs fixed in
-// baseline/). Each worker keeps exactly one request in flight; -conns sets how
-// many workers run at once. Keys are routed to nodes by consistent hashing on
-// the client, so no request goes through a router.
+// Command kvbench benchmarks the cluster (it replaces the provided
+// benchmark.py) and reports throughput, latency and errors.
 //
 //	kvbench -nodes host1:7001,host2:7001,host3:7001
 //	kvbench -nodes ... -sweep 1,8,32,128,512 -duration 5s -csv sweep.csv
@@ -25,9 +20,7 @@ import (
 
 func main() {
 	nodes := flag.String("nodes", "127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003", "comma-separated node addresses (host:port)")
-	// 768: the start of the throughput plateau on the lab machines (Ryzen 7950X,
-	// 10 Gb/s): within 0.2% of the peak (~1.47M ops/s) at 8% lower latency
-	// than the peak at 832. See results/leaderboard_log.md.
+	// 768: best throughput/latency trade-off measured on the lab machines.
 	conns := flag.Int("conns", 768, "concurrent connections (workers), each with one request in flight")
 	duration := flag.Duration("duration", 10*time.Second, "length of each phase (SET, then GET)")
 	valueSize := flag.Int("value-size", 0, `pad values to this many bytes (0: "value_<i>", like the original script)`)
@@ -52,7 +45,6 @@ func main() {
 
 	fmt.Printf("kvbench: %d nodes (%s), %v per phase (SET, then GET), 1 request in flight per connection\n\n",
 		len(cfg.Nodes), strings.Join(cfg.Nodes, ", "), cfg.Duration)
-	// Fixed-width columns, so rows from runs that finish at different times line up.
 	const row = "%-5s  %6s  %11s  %7s  %9s  %18s  %8s  %8s  %8s  %10s\n"
 	fmt.Printf(row, "phase", "conns", "ops", "errors", "time (s)", "throughput (ops/s)", "avg (ms)", "p50 (ms)", "p99 (ms)", "p99.9 (ms)")
 

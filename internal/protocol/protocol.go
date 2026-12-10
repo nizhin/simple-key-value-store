@@ -1,14 +1,8 @@
-// Package protocol is the wire format shared by the KV server and the
-// benchmark client.
-//
-// Each request gets exactly one response. Integers are big-endian.
+// Package protocol is the wire format shared by the server and the client.
+// Integers are big-endian; each request gets exactly one response.
 //
 //	Request:  op u8 | key_len u16 | key | [SET only: val_len u32 | value]
 //	Response: status u8 | [GET with status OK only: val_len u32 | value]
-//
-// Every variable-length field is preceded by its length, so both sides read
-// exactly the bytes they need: no scanning for delimiters, no text to parse.
-// This is most of the per-request saving over HTTP + JSON.
 package protocol
 
 import (
@@ -28,12 +22,11 @@ const (
 // Response statuses.
 const (
 	StatusOK       byte = 0
-	StatusNotFound byte = 1 // GET of a key that was never set
-	StatusErr      byte = 2 // malformed request; the server closes the connection after sending it
+	StatusNotFound byte = 1
+	StatusErr      byte = 2 // malformed request; the server then closes the connection
 )
 
-// MaxValueLen caps a value, so a corrupt length prefix can't make either side
-// allocate up to 4 GiB. Keys are capped at 64 KiB by their u16 prefix.
+// MaxValueLen caps values so a corrupt length can't force a huge allocation.
 const MaxValueLen = 1 << 20
 
 var (
@@ -41,33 +34,23 @@ var (
 	ErrValueTooLarge = errors.New("protocol: value too large")
 )
 
-// ---- Server side: decode requests, encode responses ----
-
-// RequestReader decodes the requests arriving on one connection.
-//
-// It reads every request into the same buffer, so once that buffer has grown
-// to fit the largest request seen, decoding a request allocates nothing.
+// RequestReader decodes requests from one connection into a reused buffer,
+// so decoding allocates nothing once the buffer has grown.
 type RequestReader struct {
 	r   *bufio.Reader
-	hdr [4]byte // scratch space for the fixed-size header fields
-	buf []byte  // key and value of the current request, back to back
+	hdr [4]byte
+	buf []byte // key and value of the current request
 }
 
 func NewRequestReader(r *bufio.Reader) *RequestReader {
 	return &RequestReader{r: r, buf: make([]byte, 0, 512)}
 }
 
-// Next reads one request. The returned key and value point into the reader's
-// buffer and are only valid until the next call; anything that keeps them
-// (the store) must copy them. value is nil for GET.
-//
-// Errors: io.EOF if the connection closed cleanly between two requests,
-// io.ErrUnexpectedEOF if it closed partway through one, ErrUnknownOp or
-// ErrValueTooLarge for a malformed request, or the connection's read error.
+// Next reads one request. key and value are only valid until the next call;
+// value is nil for GET. Returns io.EOF on a clean close between requests.
 func (rr *RequestReader) Next() (op byte, key, value []byte, err error) {
-	// op (1 byte) + key_len (2 bytes).
 	if _, err = io.ReadFull(rr.r, rr.hdr[:3]); err != nil {
-		return 0, nil, nil, err // io.EOF here means a clean close
+		return 0, nil, nil, err
 	}
 	op = rr.hdr[0]
 	if op != OpSet && op != OpGet {
@@ -83,7 +66,6 @@ func (rr *RequestReader) Next() (op byte, key, value []byte, err error) {
 		return op, rr.buf, nil, nil
 	}
 
-	// SET: val_len (4 bytes) + value, stored right after the key.
 	if err = readBody(rr.r, rr.hdr[:4]); err != nil {
 		return 0, nil, nil, err
 	}
@@ -91,24 +73,21 @@ func (rr *RequestReader) Next() (op byte, key, value []byte, err error) {
 	if valLen > MaxValueLen {
 		return 0, nil, nil, ErrValueTooLarge
 	}
-	// slices.Grow keeps the key bytes already in buf[:keyLen].
-	rr.buf = slices.Grow(rr.buf, int(valLen))[:keyLen+int(valLen)]
+	rr.buf = slices.Grow(rr.buf, int(valLen))[:keyLen+int(valLen)] // keeps the key bytes
 	if err = readBody(rr.r, rr.buf[keyLen:]); err != nil {
 		return 0, nil, nil, err
 	}
 	return op, rr.buf[:keyLen], rr.buf[keyLen:], nil
 }
 
-// WriteStatus writes a response that is only a status byte: every SET reply,
-// a GET miss, or an error.
+// WriteStatus writes a status-only response.
 func WriteStatus(w *bufio.Writer, status byte) error {
 	return w.WriteByte(status)
 }
 
-// WriteValue writes a GET hit: StatusOK, the value's length, then the value.
+// WriteValue writes a GET hit: StatusOK, the value length, the value.
 func WriteValue(w *bufio.Writer, value []byte) error {
-	// Build the 5-byte header directly in the writer's free buffer space
-	// (AvailableBuffer), so it doesn't need its own allocation per reply.
+	// Build the header in the writer's spare buffer to avoid an allocation.
 	hdr := w.AvailableBuffer()
 	hdr = append(hdr, StatusOK)
 	hdr = binary.BigEndian.AppendUint32(hdr, uint32(len(value)))
@@ -119,10 +98,7 @@ func WriteValue(w *bufio.Writer, value []byte) error {
 	return err
 }
 
-// ---- Client side: encode requests, decode responses ----
-
-// AppendRequest encodes one request onto dst and returns the extended slice.
-// value is ignored for GET. Reusing dst across calls avoids allocations.
+// AppendRequest encodes one request onto dst (value is ignored for GET).
 func AppendRequest(dst []byte, op byte, key, value []byte) []byte {
 	dst = append(dst, op)
 	dst = binary.BigEndian.AppendUint16(dst, uint16(len(key)))
@@ -134,10 +110,8 @@ func AppendRequest(dst []byte, op byte, key, value []byte) []byte {
 	return dst
 }
 
-// ReadResponse reads the response to a request with the given op. For a GET
-// hit, the value is read into buf (grown if needed) and returned; it is only
-// valid until buf is reused. Pass the returned value back in as buf (as
-// value[:0]) to reuse its memory on the next call.
+// ReadResponse reads the response to a request with the given op. A GET
+// value is read into buf (grown if needed) and is valid until buf is reused.
 func ReadResponse(r *bufio.Reader, op byte, buf []byte) (status byte, value []byte, err error) {
 	status, err = r.ReadByte()
 	if err != nil {
@@ -146,8 +120,7 @@ func ReadResponse(r *bufio.Reader, op byte, buf []byte) (status byte, value []by
 	if op != OpGet || status != StatusOK {
 		return status, nil, nil
 	}
-	// Read the length straight out of the reader's buffer. A local [4]byte
-	// passed to io.ReadFull would escape to the heap: one allocation per GET.
+	// Peek instead of a local [4]byte, which would escape to the heap.
 	hdr, err := r.Peek(4)
 	if err != nil {
 		if err == io.EOF {
@@ -167,9 +140,7 @@ func ReadResponse(r *bufio.Reader, op byte, buf []byte) (status byte, value []by
 	return status, value, nil
 }
 
-// readBody reads len(p) bytes from the middle of a message. Running out of
-// data here always means a truncated message, so a plain io.EOF (zero bytes
-// read) is reported as io.ErrUnexpectedEOF too.
+// readBody reads the middle of a message, where any EOF means truncation.
 func readBody(r io.Reader, p []byte) error {
 	_, err := io.ReadFull(r, p)
 	if err == io.EOF {

@@ -1,21 +1,9 @@
-// Package bench is the benchmark client: it drives the KV cluster with many
-// concurrent connections and reports throughput, latency and errors.
+// Package bench is the benchmark client.
 //
-// The load is a closed loop: every worker has exactly one request in flight.
-// It sends a request, waits for the whole reply, checks it, and only then
-// sends the next one. No pipelining and no multi-key requests. Throughput
-// comes from running many workers at once (-conns), one goroutine each.
-//
-// A run has two timed phases:
-//
-//	SET  for Duration: each worker writes new keys, key_<n> = "value_<n>"
-//	     (padded to ValueSize), as fast as its replies come back
-//	GET  for Duration: each worker reads back the keys it wrote, cycling
-//	     through them, and checks every value
-//
-// so a 0% error rate means every value really came back intact. The number of
-// requests isn't fixed in advance: it's whatever completes in the time, and
-// throughput = completed requests / elapsed time.
+// Each worker keeps exactly one request in flight (closed loop, no
+// pipelining). A run has two timed phases: SET writes new keys
+// key_<n> = "value_<n>", then GET reads them back and checks every value.
+// Throughput is completed requests / elapsed time.
 package bench
 
 import (
@@ -33,17 +21,16 @@ import (
 	"simple-key-value-store/internal/ring"
 )
 
-// RingVNodes is the number of points each node gets on the consistent hash
-// ring. 150 keeps every node within a few percent of a third of the keys.
+// RingVNodes is the number of virtual nodes per node on the hash ring.
 const RingVNodes = 150
 
 // Config describes one benchmark run.
 type Config struct {
 	Nodes     []string      // node addresses (host:port)
-	Conns     int           // workers, i.e. requests in flight at once
-	Duration  time.Duration // length of each phase (SET, then GET)
-	ValueSize int           // pad values to at least this many bytes; 0 = "value_<n>" like the original script
-	Timeout   time.Duration // a request still unanswered this long after its phase ends counts as failed
+	Conns     int           // workers = requests in flight
+	Duration  time.Duration // length of each phase
+	ValueSize int           // pad values to this many bytes (0: "value_<n>")
+	Timeout   time.Duration // fail requests unanswered this long after the phase ends
 }
 
 func (c *Config) validate() error {
@@ -62,10 +49,8 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// Run connects to the cluster, runs the SET phase then the GET phase, and
-// returns their results. It returns an error only if the run couldn't start
-// (bad config, or a node unreachable); failed requests are counted in the
-// results instead.
+// Run runs the SET phase then the GET phase. It returns an error only if the
+// run can't start; failed requests are counted in the results.
 func Run(cfg Config) (*Result, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -83,36 +68,32 @@ func Run(cfg Config) (*Result, error) {
 	return res, nil
 }
 
-// worker is one closed-loop client: one goroutine with one connection to
-// each node and one request in flight at a time.
+// worker is one closed-loop client with a connection to every node.
 type worker struct {
-	id, stride int         // this worker writes key_<id>, key_<id+stride>, key_<id+2*stride>, ...
-	nodes      []*nodeConn // one connection per node, in Config.Nodes order
-	table      *ring.Table // which node owns each key (consistent hashing)
-	pad        []byte      // filler that brings values up to the configured size
-	written    int         // keys written in the SET phase; the GET phase reads these back
+	id, stride int // writes key_<id>, key_<id+stride>, ...
+	nodes      []*nodeConn
+	table      *ring.Table
+	pad        []byte
+	written    int // keys written by the SET phase
 
 	// Results of the current phase.
-	ops      int // requests sent
+	ops      int
 	errors   int
 	firstErr error
-	perNode  []int     // requests sent to each node
-	hist     Histogram // latencies of successful requests
+	perNode  []int
+	hist     Histogram
 
-	// Buffers reused for every request, so the timed loop allocates nothing
-	// and the garbage collector has no reason to run during a phase.
+	// Reused buffers: the timed loop allocates nothing.
 	key, value, req, reply []byte
 }
 
-// nodeConn is a worker's connection to one node.
 type nodeConn struct {
 	addr string
-	conn net.Conn // nil after an I/O error, until the next request redials
+	conn net.Conn // nil after an I/O error until the next request redials
 	r    *bufio.Reader
 }
 
-// newWorkers builds the routing table and opens every connection before any
-// timer starts, so setup cost never counts as request time.
+// newWorkers builds the routing table and opens every connection up front.
 func newWorkers(cfg Config) ([]*worker, error) {
 	rg := ring.New(RingVNodes)
 	seen := make(map[string]bool, len(cfg.Nodes))
@@ -123,15 +104,14 @@ func newWorkers(cfg Config) ([]*worker, error) {
 		seen[addr] = true
 		rg.Add(addr)
 	}
-	table := rg.Table(cfg.Nodes) // shared by all workers: read-only, so no lock
+	table := rg.Table(cfg.Nodes)
 
 	pad := bytes.Repeat([]byte{'x'}, cfg.ValueSize)
 	workers := make([]*worker, cfg.Conns)
 	for w := range workers {
 		wk := &worker{id: w, stride: cfg.Conns, table: table, pad: pad, perNode: make([]int, len(cfg.Nodes))}
 		workers[w] = wk
-		// Dial one connection at a time: hundreds of simultaneous connection
-		// attempts can overflow the server's queue of pending connections.
+		// Dial sequentially so the servers' accept queues don't overflow.
 		for _, addr := range cfg.Nodes {
 			nc := &nodeConn{addr: addr}
 			if err := nc.dial(); err != nil {
@@ -160,8 +140,6 @@ func (nc *nodeConn) dial() error {
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w", nc.addr, err)
 	}
-	// TCP_NODELAY (Go's default, set explicitly as on the server): send each
-	// small request immediately instead of waiting to combine it with more data.
 	c.(*net.TCPConn).SetNoDelay(true)
 	nc.conn = c
 	nc.r = bufio.NewReaderSize(c, 4096)
@@ -175,15 +153,11 @@ func (nc *nodeConn) close() {
 	}
 }
 
-// runPhase runs one phase on all workers at once for cfg.Duration and
-// gathers the results.
+// runPhase runs all workers for cfg.Duration and merges their results.
 func runPhase(name string, workers []*worker, op byte, cfg Config) Phase {
-	// The stop signal. Each worker checks it before every request; reading an
-	// atomic flag costs about a nanosecond, far less than a timer per request.
 	var stop atomic.Bool
-	// A hard limit for requests stuck past the end of the phase. One deadline
-	// per connection for the whole phase, not one per request: setting a
-	// deadline updates a runtime timer, measurable at this request rate.
+	// One deadline per connection for the whole phase: per-request deadlines
+	// would update a runtime timer on every request.
 	deadline := time.Now().Add(cfg.Duration + cfg.Timeout)
 
 	var ready, done sync.WaitGroup
@@ -195,7 +169,7 @@ func runPhase(name string, workers []*worker, op byte, cfg Config) Phase {
 			defer done.Done()
 			w.reset(deadline)
 			ready.Done()
-			<-start // all workers begin at the same moment
+			<-start
 			w.run(op, &stop, deadline)
 		}()
 	}
@@ -203,7 +177,7 @@ func runPhase(name string, workers []*worker, op byte, cfg Config) Phase {
 	t0 := time.Now()
 	close(start)
 	timer := time.AfterFunc(cfg.Duration, func() { stop.Store(true) })
-	done.Wait() // each worker finishes its in-flight request, then returns
+	done.Wait()
 	elapsed := time.Since(t0)
 	timer.Stop()
 
@@ -233,18 +207,17 @@ func (w *worker) reset(deadline time.Time) {
 	}
 }
 
-// run is the timed loop: one request at a time, each to the node owning its
-// key, until stop is set.
+// run sends one request at a time, each to its key's owner, until stop is set.
 func (w *worker) run(op byte, stop *atomic.Bool, deadline time.Time) {
 	if op == protocol.OpGet && w.written == 0 {
-		return // nothing to read back (the SET phase made no requests)
+		return
 	}
 	for i := 0; !stop.Load(); i++ {
-		n := i // SET: a new key every time
+		n := i // SET: a new key each time
 		if op == protocol.OpGet {
-			n = i % w.written // GET: cycle through the keys this worker wrote
+			n = i % w.written // GET: cycle through this worker's keys
 		}
-		k := w.id + n*w.stride // workers interleave, so every key belongs to exactly one worker
+		k := w.id + n*w.stride
 		w.key = appendKey(w.key[:0], k)
 		w.value = appendValue(w.value[:0], k, w.pad)
 		w.req = protocol.AppendRequest(w.req[:0], op, w.key, w.value)
@@ -275,10 +248,9 @@ var (
 	errBadValue  = errors.New("wrong value")
 )
 
-// do sends w.req to nc, waits for the reply and checks it.
+// do sends w.req to nc, reads the reply and checks it.
 func (w *worker) do(nc *nodeConn, op byte, deadline time.Time) error {
 	if nc.conn == nil {
-		// An earlier I/O error closed this connection: open a new one.
 		if err := nc.dial(); err != nil {
 			return err
 		}
@@ -290,12 +262,11 @@ func (w *worker) do(nc *nodeConn, op byte, deadline time.Time) error {
 	}
 	status, value, err := protocol.ReadResponse(nc.r, op, w.reply)
 	if err != nil {
-		// The reply may be half-read, so the stream can't be trusted any more.
-		nc.close()
+		nc.close() // the stream may be half-read
 		return err
 	}
 	if value != nil {
-		w.reply = value[:0] // keep the (possibly grown) buffer for the next reply
+		w.reply = value[:0]
 	}
 	if status != protocol.StatusOK {
 		return fmt.Errorf("%w %d", errBadStatus, status)
@@ -306,14 +277,12 @@ func (w *worker) do(nc *nodeConn, op byte, deadline time.Time) error {
 	return nil
 }
 
-// appendKey appends "key_<n>", the original script's key format.
+// appendKey appends "key_<n>".
 func appendKey(dst []byte, n int) []byte {
 	return strconv.AppendInt(append(dst, "key_"...), int64(n), 10)
 }
 
-// appendValue appends "value_<n>", padded with pad up to len(pad) bytes. The
-// index at the front makes every value different, so a reply carrying
-// another key's value is caught.
+// appendValue appends "value_<n>", padded with pad to len(pad) bytes.
 func appendValue(dst []byte, n int, pad []byte) []byte {
 	dst = strconv.AppendInt(append(dst, "value_"...), int64(n), 10)
 	if len(dst) < len(pad) {

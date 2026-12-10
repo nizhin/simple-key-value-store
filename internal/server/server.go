@@ -11,16 +11,9 @@ import (
 	"simple-key-value-store/internal/store"
 )
 
-// connBufferSize is the size of each connection's read and write buffers.
-// Requests and replies in the benchmark are tens of bytes, so 16 KiB is
-// plenty; larger values still work (they're read straight through).
 const connBufferSize = 16 << 10
 
-// Server serves one store, one goroutine per connection.
-//
-// Go's runtime multiplexes those goroutines over epoll (Linux) or kqueue
-// (macOS), so this gets the efficiency of an event-driven server while the
-// code reads like simple blocking I/O, and it runs on every CPU core.
+// Server serves a store with one goroutine per connection.
 type Server struct {
 	store *store.Store
 
@@ -28,7 +21,7 @@ type Server struct {
 	ln     net.Listener
 	conns  map[net.Conn]struct{}
 	closed bool
-	wg     sync.WaitGroup // one count per running connection goroutine
+	wg     sync.WaitGroup
 }
 
 func New(st *store.Store) *Server {
@@ -65,8 +58,7 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 }
 
-// Close stops accepting, closes every open connection and waits for their
-// goroutines to finish.
+// Close stops accepting, closes all connections and waits for their goroutines.
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -74,13 +66,12 @@ func (s *Server) Close() {
 		s.ln.Close()
 	}
 	for c := range s.conns {
-		c.Close() // unblocks the goroutine's pending Read
+		c.Close()
 	}
 	s.mu.Unlock()
 	s.wg.Wait()
 }
 
-// track registers a new connection; it reports false if the server is closing.
 func (s *Server) track(c net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,22 +93,17 @@ func (s *Server) handle(c net.Conn) {
 	}()
 
 	if tc, ok := c.(*net.TCPConn); ok {
-		// Go already enables TCP_NODELAY; it's set explicitly because the
-		// design depends on it. Without it, the kernel may hold back a small
-		// reply hoping to combine it with later data (Nagle's algorithm), but
-		// the client sends nothing until it gets the reply, so both would wait.
-		tc.SetNoDelay(true)
+		tc.SetNoDelay(true) // send each small reply immediately (Go's default, made explicit)
 	}
 	sess := newSession(c, s.store)
 	for {
 		if err := sess.serveOne(); err != nil {
-			return // client closed the connection, or it broke: either way we're done
+			return
 		}
 	}
 }
 
-// session holds the per-connection state: buffered I/O and the reused
-// request buffer. Nothing in it is shared with other connections.
+// session is the per-connection state.
 type session struct {
 	req   *protocol.RequestReader
 	w     *bufio.Writer
@@ -132,15 +118,12 @@ func newSession(c net.Conn, st *store.Store) *session {
 	}
 }
 
-// serveOne reads one request, runs it and sends the reply. A non-nil error
-// means the connection is finished (closed by the client, broken, or sent a
-// malformed request) and should be closed.
+// serveOne handles one request. An error means the connection should close.
 func (s *session) serveOne() error {
 	op, key, value, err := s.req.Next()
 	if err != nil {
 		if errors.Is(err, protocol.ErrUnknownOp) || errors.Is(err, protocol.ErrValueTooLarge) {
-			// Tell the client why, then hang up: after a malformed request
-			// there's no reliable way to find where the next one starts.
+			// The stream can't be resynced after a bad request: reply ERR and hang up.
 			s.w.WriteByte(protocol.StatusErr)
 			s.w.Flush()
 		}
@@ -161,8 +144,5 @@ func (s *session) serveOne() error {
 	if err != nil {
 		return err
 	}
-	// Exactly one Flush, so one write system call, per reply. The client
-	// won't send another request until it has this reply, so holding the
-	// reply back to combine it with others could only add latency.
-	return s.w.Flush()
+	return s.w.Flush() // one write per reply
 }

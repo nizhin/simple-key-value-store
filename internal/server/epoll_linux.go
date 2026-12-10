@@ -16,25 +16,14 @@ import (
 	"simple-key-value-store/internal/store"
 )
 
-// EpollServer serves the same protocol as Server, but without a goroutine per
-// connection. A few event loops, by default one per CPU the Go runtime uses,
-// each own an epoll instance and serve every connection registered with it.
-//
-// Server's goroutines sleep in Go's network poller after each reply, and the
-// runtime wakes them through its scheduler when the next request arrives. A
-// CPU profile at 256 connections put 20-30% of a node's CPU time in that
-// scheduler work. Here a loop that finds a readable connection reads,
-// answers and writes in place, so that work disappears.
-//
-// Each connection still gets exactly one reply per request, written as soon as
-// the request is complete: no pipelining or batching is added.
+// EpollServer serves the protocol with one epoll event loop per CPU instead
+// of a goroutine per connection, avoiding the Go scheduler wake-up per
+// request (20-30% of node CPU in profiles). Still one reply per request.
 type EpollServer struct {
 	store *store.Store
 	loops []*loop
 
-	// conns maps a file descriptor to its connection. The acceptor stores an
-	// entry before it registers the descriptor with epoll, and only the loop
-	// that owns the descriptor reads the entry after that.
+	// conns maps fd -> connection; stored before the fd is added to epoll.
 	conns []atomic.Pointer[epConn]
 
 	mu       sync.Mutex // guards lfile and closed
@@ -62,8 +51,7 @@ const (
 	epollOut = syscall.EPOLLOUT
 )
 
-// NewEpoll returns an EpollServer with the given number of event loops;
-// loops <= 0 means runtime.GOMAXPROCS(0).
+// NewEpoll returns an EpollServer; loops <= 0 means one per GOMAXPROCS.
 func NewEpoll(st *store.Store, loops int) (*EpollServer, error) {
 	if loops <= 0 {
 		loops = runtime.GOMAXPROCS(0)
@@ -115,8 +103,7 @@ func (s *EpollServer) closeLoops() {
 	}
 }
 
-// Serve accepts connections on ln until Close is called, then returns nil.
-// ln must be a TCP listener; Serve takes over its socket.
+// Serve accepts connections on ln (a TCP listener) until Close is called.
 func (s *EpollServer) Serve(ln net.Listener) error {
 	tl, ok := ln.(*net.TCPListener)
 	if !ok {
@@ -147,7 +134,6 @@ func (s *EpollServer) Serve(ln net.Listener) error {
 
 	lfd := int(f.Fd())
 	for {
-		// A blocking accept: this goroutine's thread waits in the kernel.
 		fd, _, err := syscall.Accept4(lfd, syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC)
 		if err != nil {
 			if s.isClosed() {
@@ -178,7 +164,6 @@ func (s *EpollServer) register(fd int) error {
 	if fd >= len(s.conns) {
 		return errors.New("server: file descriptor above the table size")
 	}
-	// See Server.handle for why TCP_NODELAY matters.
 	syscall.SetsockoptInt(fd, syscall.IPPROTO_TCP, syscall.TCP_NODELAY, 1)
 	s.conns[fd].Store(&epConn{fd: fd})
 	l := s.loops[s.next]
@@ -191,8 +176,7 @@ func (s *EpollServer) register(fd int) error {
 	return nil
 }
 
-// Close stops accepting, closes every open connection and waits for the
-// accept loop and the event loops to finish.
+// Close stops accepting, closes all connections and waits for the loops.
 func (s *EpollServer) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -258,8 +242,7 @@ func (s *EpollServer) run(l *loop) {
 	}
 }
 
-// readable reads what has arrived on c, answers every complete request in it
-// and writes the replies. buf is the loop's read buffer.
+// readable reads from c, answers every complete request and writes the replies.
 func (s *EpollServer) readable(l *loop, c *epConn, buf []byte) {
 	n, err := syscall.Read(c.fd, buf)
 	if err != nil {
@@ -283,9 +266,8 @@ func (s *EpollServer) readable(l *loop, c *epConn, buf []byte) {
 	for len(data) > 0 {
 		op, key, value, used, err := parseRequest(data)
 		if err != nil {
-			// See Server.serveOne: reply ERR, then hang up. If the write
-			// fails, flush has already closed c; closing it again could
-			// close a new connection that has since reused the descriptor.
+			// Reply ERR and hang up. If flush failed it already closed c, and
+			// closing again could hit a new connection reusing the fd.
 			c.out = append(c.out, protocol.StatusErr)
 			if s.flush(l, c) {
 				s.closeConn(l, c)
@@ -298,8 +280,7 @@ func (s *EpollServer) readable(l *loop, c *epConn, buf []byte) {
 		c.out = s.answer(c.out, op, key, value)
 		data = data[used:]
 	}
-	// Keep a partial request for the next read. When data points into c.in,
-	// append moves it to the front with memmove, which handles the overlap.
+	// Keep a partial request for the next read (append handles the overlap).
 	c.in = append(c.in[:0], data...)
 
 	if len(c.out) > 0 {
@@ -324,8 +305,8 @@ func (s *EpollServer) answer(out []byte, op byte, key, value []byte) []byte {
 	}
 }
 
-// flush writes c.out. If the kernel takes only part of it, flush asks epoll
-// to report when c can take more. It returns false if it closed c.
+// flush writes c.out, waiting for EPOLLOUT if the kernel takes only part.
+// It returns false if it closed c.
 func (s *EpollServer) flush(l *loop, c *epConn) bool {
 	for len(c.out) > 0 {
 		n, err := syscall.Write(c.fd, c.out)
@@ -361,9 +342,8 @@ func (s *EpollServer) closeConn(l *loop, c *epConn) {
 	syscall.Close(c.fd)
 }
 
-// parseRequest decodes one request from the start of b, in the format of
-// protocol.RequestReader. used is 0 if b doesn't hold a whole request yet.
-// key and value point into b.
+// parseRequest decodes one request from the start of b; used is 0 if b
+// doesn't hold a whole request yet. key and value point into b.
 func parseRequest(b []byte) (op byte, key, value []byte, used int, err error) {
 	if len(b) == 0 {
 		return 0, nil, nil, 0, nil

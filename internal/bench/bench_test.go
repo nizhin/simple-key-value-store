@@ -64,9 +64,7 @@ func TestRunAgainstCluster(t *testing.T) {
 		t.Errorf("TOTAL doesn't add up: ops %d, elapsed %v", res.Total.Ops, res.Total.Elapsed)
 	}
 
-	// Every SET wrote a different key, so the servers hold exactly as many
-	// keys as SETs were sent, split about evenly, and each server holds as
-	// many as the client sent it.
+	// Every SET wrote a new key, so the servers hold exactly one key per SET.
 	total := 0
 	for i, st := range stores {
 		share := float64(st.Len()) / float64(res.Set.Ops)
@@ -234,14 +232,8 @@ func TestKeyAndValueFormat(t *testing.T) {
 	}
 }
 
-// The client's timed loop must not allocate: allocations would wake the
-// garbage collector mid-run and add noise to the latencies.
-//
-// The servers run in this same process and AllocsPerRun counts everything,
-// so the limits include the server's own allocations: 0 per GET, and 2 per
-// SET (store.Set copies the key and the value). Anything above that is the
-// client's. The few allocations per run (the timer) are spread over
-// thousands of requests.
+// The client's timed loop must not allocate. AllocsPerRun also counts the
+// in-process servers: 2 allocations per SET (store.Set's copies), 0 per GET.
 func TestTimedLoopDoesNotAllocate(t *testing.T) {
 	nodes, _ := startCluster(t, 3)
 	cfg := testConfig(nodes)
