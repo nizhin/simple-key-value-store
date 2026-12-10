@@ -6,8 +6,8 @@
 #   ./sweep.sh 192.168.0.13 192.168.0.14 192.168.0.15
 #   ./sweep.sh 192.168.0.13 192.168.0.14 192.168.0.15 256 384 512 768
 #   RUNS=1 DURATION=10s ./sweep.sh ...   (repeats, default 3; time per phase, default 5s)
-#   MODE=epoll ./sweep.sh ...            (label for the server mode the nodes run; goes
-#                                         into the file name, since kvbench can't tell)
+#   MODE=goroutine ./sweep.sh ...        (label for the server mode the nodes run, default
+#                                         epoll; goes into the file name, since kvbench can't tell)
 # A node without a port uses 7001.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -22,7 +22,7 @@ shift 3
 CONNS=${*:-"1 3 8 16 32 64 128 256 512 1024 2048"}
 RUNS=${RUNS:-3}
 DURATION=${DURATION:-5s}
-MODE=${MODE:-goroutine}
+MODE=${MODE:-epoll}
 CSV=${CSV:-results-$(hostname)-$MODE-$(date +%Y%m%d-%H%M%S).csv}
 
 threads=$(nproc 2>/dev/null || sysctl -n hw.ncpu)

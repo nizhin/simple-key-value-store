@@ -4,6 +4,11 @@
 //
 //	kvserver                         # listens on port 7001, all interfaces
 //	kvserver -addr 127.0.0.1:7002    # local connections only
+//	kvserver -epoll=false            # goroutine-per-connection server on Linux
+//
+// On Linux the default is the epoll server (internal/server/epoll_linux.go),
+// which measured faster on the lab machines; elsewhere epoll doesn't exist,
+// so the goroutine-per-connection server is used.
 //
 // The nodes don't talk to each other: the benchmark client decides which node
 // owns each key (consistent hashing, see internal/ring) and sends requests
@@ -17,6 +22,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"simple-key-value-store/internal/server"
@@ -28,7 +34,7 @@ func main() {
 	// can connect. Use 127.0.0.1:<port> to accept local connections only.
 	addr := flag.String("addr", ":7001", "address to listen on (host:port)")
 	shards := flag.Int("shards", 256, "number of store shards (rounded up to a power of two)")
-	epoll := flag.Bool("epoll", false, "serve with epoll event loops instead of a goroutine per connection (Linux only)")
+	epoll := flag.Bool("epoll", runtime.GOOS == "linux", "serve with epoll event loops instead of a goroutine per connection (Linux only; default on Linux)")
 	loops := flag.Int("loops", 0, "event loops for -epoll (0: one per CPU the Go runtime uses)")
 	flag.Parse()
 
@@ -57,7 +63,11 @@ func main() {
 	}()
 
 	// Launch scripts wait for this line before starting the benchmark.
-	fmt.Printf("ready %s\n", ln.Addr())
+	mode := "goroutine-per-connection"
+	if *epoll {
+		mode = "epoll"
+	}
+	fmt.Printf("ready %s (%s server)\n", ln.Addr(), mode)
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
 	}

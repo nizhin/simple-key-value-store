@@ -180,3 +180,8 @@ connection count (12 at 832). CSVs: `results/machine_tests/`.
   handles every request (~3M packets/s); not yet confirmed with `top`.
 - Missing: goroutine-server runs (to measure the epoll gain on real hardware), connection counts
   below 512 (incl. 3 conns for last year's comparison), and CPU readings.
+
+**Decision (2026-12-10):** defaults set to **768 connections** (`kvbench -conns`) and the **epoll
+server on Linux** (`kvserver`; `-epoll=false` for the goroutine server, which is also the automatic
+fallback on non-Linux systems). Epoll measured marginally better than the goroutine server on the
+lab machines (comparison runs not kept as CSV).

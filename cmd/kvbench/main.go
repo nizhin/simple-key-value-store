@@ -25,7 +25,10 @@ import (
 
 func main() {
 	nodes := flag.String("nodes", "127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003", "comma-separated node addresses (host:port)")
-	conns := flag.Int("conns", 64, "concurrent connections (workers), each with one request in flight")
+	// 768: the start of the throughput plateau on the lab machines (Ryzen 7950X,
+	// 10 Gb/s): within 0.2% of the peak (~1.47M ops/s) at 8% lower latency
+	// than the peak at 832. See results/leaderboard_log.md.
+	conns := flag.Int("conns", 768, "concurrent connections (workers), each with one request in flight")
 	duration := flag.Duration("duration", 10*time.Second, "length of each phase (SET, then GET)")
 	valueSize := flag.Int("value-size", 0, `pad values to this many bytes (0: "value_<i>", like the original script)`)
 	timeout := flag.Duration("timeout", 10*time.Second, "fail a request still unanswered this long after its phase ends")

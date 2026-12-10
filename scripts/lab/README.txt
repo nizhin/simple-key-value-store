@@ -1,7 +1,7 @@
 KV store lab kit: nothing needs to be installed (no Go, no Python).
 
-  kvserver   one KV node            ./kvserver            goroutine per connection (default)
-                                    ./kvserver -epoll     epoll event loops (Linux only)
+  kvserver   one KV node            ./kvserver              epoll event loops (default on Linux)
+                                    ./kvserver -epoll=false goroutine per connection
   kvbench    the benchmark client   ./kvbench -h          (all options)
   sweep.sh   runs kvbench at many connection counts and saves a CSV
 
@@ -15,39 +15,41 @@ Below, A B C stand for the 3 node machines' 192.168.0.x addresses.
 2. Copy this folder to the other machines (skip if your home directory is shared):
      scp -r ~/lab-kit 192.168.0.13:~/
 
-3. Start one node on each of the 3 node machines, default server mode
-   (leave each running in its own terminal):
+3. Start one node on each of the 3 node machines (leave each running in its own terminal):
      cd ~/lab-kit && ./kvserver
-   It prints "ready [::]:7001".
+   It prints "ready [::]:7001 (epoll server)".
 
 4. On the client machine, a quick check (should say "Error rate: 0.0000%"):
      ./kvbench -nodes A:7001,B:7001,C:7001 -conns 3 -duration 2s
 
-5. Full sweep, default server (about 6 minutes):
+   The final configuration, exactly what the professor runs (768 connections, 10 s per phase):
+     ./kvbench -nodes A:7001,B:7001,C:7001
+
+5. Full sweep (about 6 minutes):
      ./sweep.sh A B C
    While it reaches 256+ connections, watch CPU in another terminal on the client
    and on one node:  top  then press 1 (per-CPU view). Note how busy each is:
    %us = our code, %sy + %si = kernel networking, %id = idle.
 
-6. Restart the 3 nodes in epoll mode (Ctrl-C each, then):
-     ./kvserver -epoll
+6. Optional comparison with the goroutine server: restart the 3 nodes (Ctrl-C each, then)
+     ./kvserver -epoll=false
    and repeat the quick check from step 4.
 
-7. Full sweep, epoll server (about 6 minutes):
-     MODE=epoll ./sweep.sh A B C
+7. Full sweep, goroutine server (about 6 minutes):
+     MODE=goroutine ./sweep.sh A B C
    Watch top again the same way.
 
-8. Using whichever server mode was faster (keep the nodes in that mode), a finer
-   sweep around the best connection count, e.g. if 512 was best:
-     MODE=epoll ./sweep.sh A B C 256 384 512 768 1024
-   (MODE only labels the CSV file; set it to the mode the nodes are running.)
+8. A finer sweep around the best connection count, e.g.:
+     ./sweep.sh A B C 512 640 768 896 1024
+   (MODE only labels the CSV file; it defaults to epoll. Set MODE=goroutine if the
+   nodes run with -epoll=false.)
 
 9. If there's time: run the client ON one of the node machines and repeat step 8.
 
 Bring back every results-*.csv file (the server mode is in the file name) and
 your notes from watching top.
 
-One run by hand at a chosen connection count (each phase lasts -duration, default 10s):
+One run by hand at another connection count (default 768; each phase lasts -duration, default 10s):
   ./kvbench -nodes A:7001,B:7001,C:7001 -conns 512
 Change only -conns. Each phase runs for a fixed time, so there is no request count to pick.
 
