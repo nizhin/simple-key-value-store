@@ -143,3 +143,40 @@ Repeat at 128 conns, 3M requests per phase: **307,242 ops/s, 0.414 ms avg, 0 err
 of 2, so the knee should move to many more connections and much higher throughput. How far
 depends on how well the kernel's network processing spreads across cores and on the network
 card's packet rate, which only a run on big machines will show.
+
+---
+
+## Phase 4: first lab run, epoll server (2026-12-10)
+
+**Setup:** lab machines (AMD Ryzen 9 7950X, 16 cores / 32 threads, Ubuntu 22.04, 10 Gb/s Intel X540
+with 32 queues). Nodes on `192.168.0.11`, `.14`, `.15` running `kvserver -epoll`; client on a
+separate lab machine. Time-based client, 5 s per phase, values `value_<n>`. 7 sweeps, 3 runs per
+connection count (12 at 832). CSVs: `results/machine_tests/`.
+
+| Conns | Throughput (avg) | Run-to-run spread | Avg latency | p99 |
+|---|---|---|---|---|
+| 512 | 1,429,567 | 0.3% | 0.357 ms | 1.70 ms |
+| 704 | 1,465,454 | 0.4% | 0.480 ms | 2.46 ms |
+| 768 | 1,469,322 | 0.4% | 0.522 ms | 2.68 ms |
+| 824 | 1,472,588 | 0.3% | 0.559 ms | 2.83 ms |
+| 832 | 1,469,643 | 0.9% (12 runs) | 0.565 ms | 2.86 ms |
+| 896 | 1,466,289 | 0.4% | 0.610 ms | 2.99 ms |
+| 1024 | 1,463,813 | 0.7% | 0.699 ms | 3.19 ms |
+| 1152 | 1,450,559 | 0.9% | 0.793 ms | 3.33 ms |
+| 1280 | 1,426,743 | 0.6% | 0.896 ms | 3.35 ms |
+| 1500 | 1,394,559 | 1.2% | 1.075 ms | 3.31 ms |
+| 2048 | 1,301,529 | 2.4% | 1.572 ms | 3.05 ms |
+
+**0 errors in ~1.1 billion requests.** SET and GET are equal (1.470M vs 1.469M at 832).
+
+**Findings**
+
+- **Peak ≈ 1.47M ops/s**, about 40× last year's record (36.2k). Throughput is flat (within 0.6%,
+  i.e. within noise) from ~700 to 1,024 connections, then falls; latency rises linearly with
+  connections (Little's law: 832 / 1.47M = 0.566 ms vs 0.565 ms measured).
+- Candidate default: **768 connections** (1.469M, -0.2% from peak, 0.52 ms avg, 8% lower latency than 832).
+- Not the network: at 1.47M ops/s the client sends and receives ~1.3 Gb/s each way (~13% of 10 Gb/s).
+  The plateau then decline past 1,024 points to CPU saturation, most likely on the client, which
+  handles every request (~3M packets/s); not yet confirmed with `top`.
+- Missing: goroutine-server runs (to measure the epoll gain on real hardware), connection counts
+  below 512 (incl. 3 conns for last year's comparison), and CPU readings.
