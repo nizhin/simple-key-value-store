@@ -38,7 +38,8 @@ Client and all servers on the same machine, over loopback.
 **Reproduce:** build the CA3 server from commit `b377107`, start 3 nodes with
 `LISTEN_ADDR=127.0.0.1:808N DATA_FILE=... LOG_REQUESTS=false` and the router with
 `ROLE=router LISTEN_ADDR=127.0.0.1:8080 NODES=127.0.0.1:8081,127.0.0.1:8082,127.0.0.1:8083`,
-then run the scripts in `baseline/` (they need `pip install requests`).
+then run the scripts (they need `pip install requests`). `baseline/benchmark_fixed.py` (rows B1, B2)
+was later removed from the submission; it remains in git history: `git show baa4623:baseline/benchmark_fixed.py`.
 
 ---
 
