@@ -14,6 +14,17 @@ import (
 	"time"
 )
 
+// testServer is what the tests need from a server: Server and EpollServer
+// both have it.
+type testServer interface {
+	Serve(net.Listener) error
+	Close()
+}
+
+// newTestServer makes the server under test. On Linux, KV_TEST_EPOLL=1
+// switches it to EpollServer (see epoll_linux_test.go).
+var newTestServer = func(st *store.Store) testServer { return New(st) }
+
 // startServer runs a server on a free port and stops it when the test ends.
 func startServer(t *testing.T) string {
 	t.Helper()
@@ -21,7 +32,7 @@ func startServer(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(store.New(16))
+	srv := newTestServer(store.New(16))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	t.Cleanup(func() {
@@ -153,7 +164,7 @@ func TestServerClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(store.New(1))
+	srv := newTestServer(store.New(1))
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 
