@@ -283,10 +283,13 @@ func (s *EpollServer) readable(l *loop, c *epConn, buf []byte) {
 	for len(data) > 0 {
 		op, key, value, used, err := parseRequest(data)
 		if err != nil {
-			// See Server.serveOne: reply ERR, then hang up.
+			// See Server.serveOne: reply ERR, then hang up. If the write
+			// fails, flush has already closed c; closing it again could
+			// close a new connection that has since reused the descriptor.
 			c.out = append(c.out, protocol.StatusErr)
-			s.flush(l, c)
-			s.closeConn(l, c)
+			if s.flush(l, c) {
+				s.closeConn(l, c)
+			}
 			return
 		}
 		if used == 0 {
