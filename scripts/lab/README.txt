@@ -18,9 +18,9 @@ Find a machine's address with:  ip -br addr | grep 192.168
    It prints "ready [::]:7001". Stop it later with Ctrl-C.
 
 4. On the client machine, a quick check (should say "Error rate: 0.0000%"):
-     ./kvbench -nodes 192.168.0.13:7001,192.168.0.14:7001,192.168.0.15:7001 -conns 3 -ops 30000
+     ./kvbench -nodes 192.168.0.13:7001,192.168.0.14:7001,192.168.0.15:7001 -conns 3 -duration 2s
 
-5. The full sweep (about 10-15 minutes; repeats 3 times):
+5. The full sweep (11 connection counts x 2 phases x 5 s x 3 runs: about 6 minutes):
      ./sweep.sh 192.168.0.13 192.168.0.14 192.168.0.15
 
 6. While step 5 reaches 256+ connections, watch CPU in another terminal on the
@@ -34,8 +34,9 @@ Find a machine's address with:  ip -br addr | grep 192.168
 
 Bring back every results-*.csv file and your notes from step 6.
 
-One run by hand at a chosen connection count:
-  ./kvbench -nodes A:7001,B:7001,C:7001 -conns 512 -ops 5000000
+One run by hand at a chosen connection count (each phase lasts -duration, default 10s):
+  ./kvbench -nodes A:7001,B:7001,C:7001 -conns 512
+Change only -conns. Each phase runs for a fixed time, so there is no request count to pick.
 
 If step 4 hangs or says "connection refused": a firewall may block port 7001.
 Start the nodes on another port (./kvserver -addr :9000) and use :9000 in the addresses.
