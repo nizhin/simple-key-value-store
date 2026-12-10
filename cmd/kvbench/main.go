@@ -7,7 +7,7 @@
 // the client, so no request goes through a router.
 //
 //	kvbench -nodes host1:7001,host2:7001,host3:7001
-//	kvbench -nodes ... -sweep 1,8,32,128,512 -csv results/sweep.csv
+//	kvbench -nodes ... -sweep 1,8,32,128,512 -duration 5s -csv sweep.csv
 package main
 
 import (
@@ -26,9 +26,9 @@ import (
 func main() {
 	nodes := flag.String("nodes", "127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003", "comma-separated node addresses (host:port)")
 	conns := flag.Int("conns", 64, "concurrent connections (workers), each with one request in flight")
-	ops := flag.Int("ops", 1_000_000, "requests per phase (SET, then GET), split across the workers")
+	duration := flag.Duration("duration", 10*time.Second, "length of each phase (SET, then GET)")
 	valueSize := flag.Int("value-size", 0, `pad values to this many bytes (0: "value_<i>", like the original script)`)
-	timeout := flag.Duration("timeout", 2*time.Minute, "fail requests still unfinished this long after a phase starts")
+	timeout := flag.Duration("timeout", 10*time.Second, "fail a request still unanswered this long after its phase ends")
 	sweep := flag.String("sweep", "", "comma-separated connection counts to run one after another (overrides -conns)")
 	csvPath := flag.String("csv", "", "append one row per phase to this CSV file")
 	flag.Parse()
@@ -42,13 +42,13 @@ func main() {
 	}
 	cfg := bench.Config{
 		Nodes:     splitList(*nodes),
-		Ops:       *ops,
+		Duration:  *duration,
 		ValueSize: *valueSize,
 		Timeout:   *timeout,
 	}
 
-	fmt.Printf("kvbench: %d nodes (%s), %s requests per phase, 1 request in flight per connection\n\n",
-		len(cfg.Nodes), strings.Join(cfg.Nodes, ", "), commas(int64(cfg.Ops)))
+	fmt.Printf("kvbench: %d nodes (%s), %v per phase (SET, then GET), 1 request in flight per connection\n\n",
+		len(cfg.Nodes), strings.Join(cfg.Nodes, ", "), cfg.Duration)
 	// Fixed-width columns, so rows from runs that finish at different times line up.
 	const row = "%-5s  %6s  %11s  %7s  %9s  %18s  %8s  %8s  %8s  %10s\n"
 	fmt.Printf(row, "phase", "conns", "ops", "errors", "time (s)", "throughput (ops/s)", "avg (ms)", "p50 (ms)", "p99 (ms)", "p99.9 (ms)")
@@ -109,13 +109,13 @@ func appendCSV(path string, res *bench.Result) error {
 	}
 	w := csv.NewWriter(f)
 	if info.Size() == 0 {
-		w.Write([]string{"time", "nodes", "conns", "value_size", "phase", "ops", "errors", "elapsed_s",
+		w.Write([]string{"time", "nodes", "conns", "value_size", "duration_s", "phase", "ops", "errors", "elapsed_s",
 			"throughput_ops_s", "avg_ms", "p50_ms", "p99_ms", "p999_ms"})
 	}
 	now := time.Now().Format(time.RFC3339)
 	for _, p := range []*bench.Phase{&res.Set, &res.Get, &res.Total} {
 		w.Write([]string{now, strings.Join(res.Config.Nodes, " "), strconv.Itoa(res.Config.Conns),
-			strconv.Itoa(res.Config.ValueSize), p.Name, strconv.Itoa(p.Ops), strconv.Itoa(p.Errors),
+			strconv.Itoa(res.Config.ValueSize), fmt.Sprintf("%g", res.Config.Duration.Seconds()), p.Name, strconv.Itoa(p.Ops), strconv.Itoa(p.Errors),
 			fmt.Sprintf("%.4f", p.Elapsed.Seconds()), fmt.Sprintf("%.0f", p.Throughput()),
 			fmt.Sprintf("%.4f", ms(p.AvgLatency())), fmt.Sprintf("%.4f", ms(p.Percentile(0.50))),
 			fmt.Sprintf("%.4f", ms(p.Percentile(0.99))), fmt.Sprintf("%.4f", ms(p.Percentile(0.999)))})

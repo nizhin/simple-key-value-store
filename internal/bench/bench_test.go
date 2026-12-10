@@ -1,8 +1,10 @@
 package bench
 
 import (
+	"bytes"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,11 +35,11 @@ func startCluster(t *testing.T, n int) ([]string, []*store.Store) {
 }
 
 func testConfig(nodes []string) Config {
-	return Config{Nodes: nodes, Conns: 8, Ops: 6000, Timeout: 30 * time.Second}
+	return Config{Nodes: nodes, Conns: 8, Duration: 300 * time.Millisecond, Timeout: 10 * time.Second}
 }
 
-// A normal run: every request succeeds, every count adds up, and each node
-// gets about a third of the keys.
+// A normal run: every request succeeds, the counts add up, each phase lasts
+// about as long as configured, and each node gets about a third of the keys.
 func TestRunAgainstCluster(t *testing.T) {
 	nodes, stores := startCluster(t, 3)
 	cfg := testConfig(nodes)
@@ -47,23 +49,27 @@ func TestRunAgainstCluster(t *testing.T) {
 	}
 
 	for _, p := range []Phase{res.Set, res.Get} {
-		if p.Ops != cfg.Ops || p.Errors != 0 || len(p.Latencies) != cfg.Ops {
-			t.Errorf("%s: ops %d, errors %d, latencies %d; want %d, 0, %d (first error: %s)",
-				p.Name, p.Ops, p.Errors, len(p.Latencies), cfg.Ops, cfg.Ops, p.FirstError)
+		if p.Ops == 0 || p.Errors != 0 || p.Latencies.Count() != uint64(p.Ops) {
+			t.Errorf("%s: ops %d, errors %d, successes %d; want ops > 0, no errors, every op successful (first error: %s)",
+				p.Name, p.Ops, p.Errors, p.Latencies.Count(), p.FirstError)
+		}
+		if p.Elapsed < cfg.Duration || p.Elapsed > cfg.Duration+time.Second {
+			t.Errorf("%s lasted %v, want about %v", p.Name, p.Elapsed, cfg.Duration)
 		}
 		if p.Throughput() <= 0 || p.AvgLatency() <= 0 {
 			t.Errorf("%s: throughput %.0f, avg latency %v; want both > 0", p.Name, p.Throughput(), p.AvgLatency())
 		}
 	}
-	if res.Total.Ops != 2*cfg.Ops || res.Total.Elapsed != res.Set.Elapsed+res.Get.Elapsed {
+	if res.Total.Ops != res.Set.Ops+res.Get.Ops || res.Total.Elapsed != res.Set.Elapsed+res.Get.Elapsed {
 		t.Errorf("TOTAL doesn't add up: ops %d, elapsed %v", res.Total.Ops, res.Total.Elapsed)
 	}
 
-	// The servers really hold the keys, split about evenly; the client's
-	// per-node counts agree with what each server stored.
+	// Every SET wrote a different key, so the servers hold exactly as many
+	// keys as SETs were sent, split about evenly, and each server holds as
+	// many as the client sent it.
 	total := 0
 	for i, st := range stores {
-		share := float64(st.Len()) / float64(cfg.Ops)
+		share := float64(st.Len()) / float64(res.Set.Ops)
 		if share < 0.25 || share > 0.42 {
 			t.Errorf("node %d holds %.1f%% of the keys, want about a third", i, 100*share)
 		}
@@ -72,26 +78,12 @@ func TestRunAgainstCluster(t *testing.T) {
 		}
 		total += st.Len()
 	}
-	if total != cfg.Ops {
-		t.Errorf("servers hold %d keys in total, want %d", total, cfg.Ops)
+	if total != res.Set.Ops {
+		t.Errorf("servers hold %d keys in total, want %d (one per SET)", total, res.Set.Ops)
 	}
 }
 
-// Ops that don't divide evenly across workers are still all sent, exactly once.
-func TestRunUnevenSplit(t *testing.T) {
-	nodes, _ := startCluster(t, 3)
-	cfg := testConfig(nodes)
-	cfg.Conns, cfg.Ops = 7, 1001
-	res, err := Run(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Set.Ops != 1001 || res.Get.Ops != 1001 || res.Total.Errors != 0 {
-		t.Errorf("SET ops %d, GET ops %d, errors %d; want 1001, 1001, 0", res.Set.Ops, res.Get.Ops, res.Total.Errors)
-	}
-}
-
-// Values are padded to -value-size, and the servers store them in full.
+// Values are padded to ValueSize, and the servers store them in full.
 func TestRunValueSize(t *testing.T) {
 	nodes, stores := startCluster(t, 3)
 	cfg := testConfig(nodes)
@@ -124,11 +116,14 @@ func TestGetOfMissingKeysCountsErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeWorkers(workers)
+	for _, w := range workers {
+		w.written = 100 // pretend a SET phase ran; the servers are actually empty
+	}
 
-	p := runPhase("GET", workers, protocol.OpGet, cfg) // no SET phase first
-	if p.Ops != cfg.Ops || p.Errors != cfg.Ops || len(p.Latencies) != 0 || p.Throughput() != 0 {
-		t.Errorf("ops %d, errors %d, latencies %d, throughput %.0f; want %d, %d, 0, 0",
-			p.Ops, p.Errors, len(p.Latencies), p.Throughput(), cfg.Ops, cfg.Ops)
+	p := runPhase("GET", workers, protocol.OpGet, cfg)
+	if p.Ops == 0 || p.Errors != p.Ops || p.Latencies.Count() != 0 || p.Throughput() != 0 {
+		t.Errorf("ops %d, errors %d, successes %d, throughput %.0f; want every op to fail",
+			p.Ops, p.Errors, p.Latencies.Count(), p.Throughput())
 	}
 	if !strings.Contains(p.FirstError, "unexpected status 1") {
 		t.Errorf("first error %q, want it to mention NOT_FOUND (status 1)", p.FirstError)
@@ -139,19 +134,19 @@ func TestGetOfMissingKeysCountsErrors(t *testing.T) {
 func TestGetOfWrongValueCountsErrors(t *testing.T) {
 	nodes, _ := startCluster(t, 3)
 	cfg := testConfig(nodes)
-	if _, err := Run(cfg); err != nil { // stores "value_<i>"
-		t.Fatal(err)
-	}
-
-	cfg.ValueSize = 50 // now the client expects "value_<i>xxx..."
 	workers, err := newWorkers(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeWorkers(workers)
+
+	runPhase("SET", workers, protocol.OpSet, cfg) // stores "value_<n>"
+	for _, w := range workers {
+		w.pad = bytes.Repeat([]byte{'x'}, 50) // now the client expects "value_<n>xxx..."
+	}
 	p := runPhase("GET", workers, protocol.OpGet, cfg)
-	if p.Errors != cfg.Ops {
-		t.Errorf("errors %d, want %d", p.Errors, cfg.Ops)
+	if p.Ops == 0 || p.Errors != p.Ops {
+		t.Errorf("ops %d, errors %d; want every op to fail", p.Ops, p.Errors)
 	}
 	if !strings.Contains(p.FirstError, "wrong value") {
 		t.Errorf("first error %q, want a wrong-value error", p.FirstError)
@@ -163,7 +158,7 @@ func TestGetOfWrongValueCountsErrors(t *testing.T) {
 func TestNodeDownCountsErrors(t *testing.T) {
 	nodes, _ := startCluster(t, 2)
 
-	// A third "node" that accepts connections, then closes them all.
+	// A third node that goes down after the client has connected.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -173,19 +168,19 @@ func TestNodeDownCountsErrors(t *testing.T) {
 	nodes = append(nodes, ln.Addr().String())
 
 	cfg := testConfig(nodes)
-	workers, err := newWorkers(cfg) // connects while the node is still up
+	workers, err := newWorkers(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeWorkers(workers)
-	srv.Close() // now it's down: open connections are closed, new ones refused
+	srv.Close() // open connections are closed, new ones refused
 
 	p := runPhase("SET", workers, protocol.OpSet, cfg)
-	if p.Errors != p.PerNode[2] || p.Errors == 0 {
+	if p.Errors == 0 || p.Errors != p.PerNode[2] {
 		t.Errorf("errors %d, want exactly the %d requests sent to the dead node", p.Errors, p.PerNode[2])
 	}
-	if p.Ops != cfg.Ops || len(p.Latencies) != cfg.Ops-p.Errors {
-		t.Errorf("ops %d, successes %d; want %d, %d", p.Ops, len(p.Latencies), cfg.Ops, cfg.Ops-p.Errors)
+	if successes := p.Latencies.Count(); successes == 0 || successes != uint64(p.Ops-p.Errors) {
+		t.Errorf("successes %d, want ops - errors = %d (> 0)", successes, p.Ops-p.Errors)
 	}
 }
 
@@ -206,11 +201,11 @@ func TestRunNodeUnreachable(t *testing.T) {
 }
 
 func TestConfigValidation(t *testing.T) {
-	good := Config{Nodes: []string{"a:1"}, Conns: 2, Ops: 10, Timeout: time.Second}
+	good := Config{Nodes: []string{"a:1"}, Conns: 2, Duration: time.Second, Timeout: time.Second}
 	cases := map[string]func(*Config){
 		"no nodes":       func(c *Config) { c.Nodes = nil },
 		"zero conns":     func(c *Config) { c.Conns = 0 },
-		"ops < conns":    func(c *Config) { c.Ops = 1 },
+		"zero duration":  func(c *Config) { c.Duration = 0 },
 		"negative value": func(c *Config) { c.ValueSize = -1 },
 		"huge value":     func(c *Config) { c.ValueSize = protocol.MaxValueLen + 1 },
 		"no timeout":     func(c *Config) { c.Timeout = 0 },
@@ -224,21 +219,6 @@ func TestConfigValidation(t *testing.T) {
 		if c.validate() == nil {
 			t.Errorf("%s: accepted, want an error", name)
 		}
-	}
-}
-
-func TestPercentile(t *testing.T) {
-	p := Phase{}
-	for i := 1; i <= 100; i++ {
-		p.Latencies = append(p.Latencies, time.Duration(i))
-	}
-	for q, want := range map[float64]time.Duration{0.01: 1, 0.5: 50, 0.99: 99, 0.999: 100, 1: 100} {
-		if got := p.Percentile(q); got != want {
-			t.Errorf("Percentile(%v) = %v, want %v", q, got, want)
-		}
-	}
-	if got := p.AvgLatency(); got != 50 { // (1+...+100)/100 = 50.5, truncated
-		t.Errorf("AvgLatency = %v, want 50", got)
 	}
 }
 
@@ -260,7 +240,8 @@ func TestKeyAndValueFormat(t *testing.T) {
 // The servers run in this same process and AllocsPerRun counts everything,
 // so the limits include the server's own allocations: 0 per GET, and 2 per
 // SET (store.Set copies the key and the value). Anything above that is the
-// client's.
+// client's. The few allocations per run (the timer) are spread over
+// thousands of requests.
 func TestTimedLoopDoesNotAllocate(t *testing.T) {
 	nodes, _ := startCluster(t, 3)
 	cfg := testConfig(nodes)
@@ -271,18 +252,22 @@ func TestTimedLoopDoesNotAllocate(t *testing.T) {
 	}
 	defer closeWorkers(workers)
 	w := workers[0]
-	deadline := time.Now().Add(cfg.Timeout)
+	deadline := time.Now().Add(time.Minute)
+
+	runFor := func(op byte) {
+		var stop atomic.Bool
+		w.reset(deadline)
+		timer := time.AfterFunc(100*time.Millisecond, func() { stop.Store(true) })
+		w.run(op, &stop, deadline)
+		timer.Stop()
+	}
 	serverAllocs := map[byte]float64{protocol.OpSet: 2, protocol.OpGet: 0}
 	for _, op := range []byte{protocol.OpSet, protocol.OpGet} {
-		w.reset(deadline)
-		w.run(op, deadline) // warm up: buffers grow to their final size
-		allocs := testing.AllocsPerRun(3, func() {
-			w.reset(deadline)
-			w.run(op, deadline)
-		})
-		perOp := allocs / float64(len(w.owners))
+		runFor(op) // warm up: buffers grow to their final size
+		allocs := testing.AllocsPerRun(1, func() { runFor(op) })
+		perOp := allocs / float64(w.ops)
 		if clientAllocs := perOp - serverAllocs[op]; clientAllocs > 0.01 {
-			t.Errorf("%s: %.3f allocations per request in the client, want 0", opName(op), clientAllocs)
+			t.Errorf("%s: %.3f allocations per request in the client, want 0 (%d requests)", opName(op), clientAllocs, w.ops)
 		}
 	}
 }
