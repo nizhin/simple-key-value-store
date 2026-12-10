@@ -1,0 +1,17 @@
+README.md                       How to run, results, how it works
+MANIFEST.txt                    This file: every file in the submission
+go.mod                          Go module definition (needed to build from source)
+bin/kvserver                    KV node, prebuilt for Linux x86-64
+bin/kvbench                     Benchmark client, prebuilt for Linux x86-64
+cmd/kvserver/main.go            KV node program: command-line options, startup, shutdown
+cmd/kvbench/main.go             Benchmark program (replaces benchmark.py): options and results table
+internal/protocol/protocol.go   Binary wire format: request and response encoding/decoding
+internal/store/store.go         In-memory key-value store, split into locked shards
+internal/server/server.go       TCP server with one goroutine per connection
+internal/server/epoll_linux.go  TCP server with epoll event loops (Linux; the default there)
+internal/server/epoll_other.go  Stub so the code builds on systems without epoll
+internal/ring/ring.go           Consistent hash ring (150 virtual nodes per node)
+internal/ring/table.go          Read-only copy of the ring for fast lookups by the client
+internal/bench/bench.go         Benchmark logic: workers, SET and GET phases, reply checks
+internal/bench/result.go        Throughput, latency and error-rate calculations
+internal/bench/histogram.go     Latency histogram used for averages and percentiles
