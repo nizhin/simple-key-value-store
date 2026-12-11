@@ -49,9 +49,9 @@ func TestRunAgainstCluster(t *testing.T) {
 	}
 
 	for _, p := range []Phase{res.Set, res.Get} {
-		if p.Ops == 0 || p.Errors != 0 || p.Latencies.Count() != uint64(p.Ops) {
+		if p.Ops == 0 || p.Errors != 0 || p.OK != p.Ops {
 			t.Errorf("%s: ops %d, errors %d, successes %d; want ops > 0, no errors, every op successful (first error: %s)",
-				p.Name, p.Ops, p.Errors, p.Latencies.Count(), p.FirstError)
+				p.Name, p.Ops, p.Errors, p.OK, p.FirstError)
 		}
 		if p.Elapsed < cfg.Duration || p.Elapsed > cfg.Duration+time.Second {
 			t.Errorf("%s lasted %v, want about %v", p.Name, p.Elapsed, cfg.Duration)
@@ -119,9 +119,9 @@ func TestGetOfMissingKeysCountsErrors(t *testing.T) {
 	}
 
 	p := runPhase("GET", workers, protocol.OpGet, cfg)
-	if p.Ops == 0 || p.Errors != p.Ops || p.Latencies.Count() != 0 || p.Throughput() != 0 {
+	if p.Ops == 0 || p.Errors != p.Ops || p.OK != 0 || p.Throughput() != 0 {
 		t.Errorf("ops %d, errors %d, successes %d, throughput %.0f; want every op to fail",
-			p.Ops, p.Errors, p.Latencies.Count(), p.Throughput())
+			p.Ops, p.Errors, p.OK, p.Throughput())
 	}
 	if !strings.Contains(p.FirstError, "unexpected status 1") {
 		t.Errorf("first error %q, want it to mention NOT_FOUND (status 1)", p.FirstError)
@@ -177,7 +177,7 @@ func TestNodeDownCountsErrors(t *testing.T) {
 	if p.Errors == 0 || p.Errors != p.PerNode[2] {
 		t.Errorf("errors %d, want exactly the %d requests sent to the dead node", p.Errors, p.PerNode[2])
 	}
-	if successes := p.Latencies.Count(); successes == 0 || successes != uint64(p.Ops-p.Errors) {
+	if successes := p.OK; successes == 0 || successes != p.Ops-p.Errors {
 		t.Errorf("successes %d, want ops - errors = %d (> 0)", successes, p.Ops-p.Errors)
 	}
 }
@@ -217,6 +217,27 @@ func TestConfigValidation(t *testing.T) {
 		if c.validate() == nil {
 			t.Errorf("%s: accepted, want an error", name)
 		}
+	}
+}
+
+// Throughput and average latency count successful requests only, and
+// combining phases adds them up exactly.
+func TestThroughputAndAverage(t *testing.T) {
+	set := Phase{Ops: 5, Errors: 1, OK: 4, LatencySum: 10 * time.Millisecond, Elapsed: 2 * time.Second}
+	get := Phase{Ops: 6, OK: 6, LatencySum: 30 * time.Millisecond, Elapsed: 3 * time.Second}
+	if got := set.AvgLatency(); got != 2500*time.Microsecond {
+		t.Errorf("SET avg = %v, want 2.5ms", got)
+	}
+	if got := set.Throughput(); got != 2 {
+		t.Errorf("SET throughput = %v, want 2 (4 successes / 2 s)", got)
+	}
+	total := combine("TOTAL", set, get)
+	if total.Ops != 11 || total.OK != 10 || total.AvgLatency() != 4*time.Millisecond || total.Throughput() != 2 {
+		t.Errorf("TOTAL: ops %d, ok %d, avg %v, throughput %v; want 11, 10, 4ms, 2",
+			total.Ops, total.OK, total.AvgLatency(), total.Throughput())
+	}
+	if (&Phase{}).AvgLatency() != 0 || (&Phase{}).Throughput() != 0 {
+		t.Error("an empty phase must report 0")
 	}
 }
 

@@ -16,7 +16,8 @@ type Phase struct {
 	Ops        int           // requests sent
 	Errors     int           // failed requests (I/O error, wrong status or wrong value)
 	Elapsed    time.Duration // until the last worker finished
-	Latencies  Histogram     // successful requests only
+	OK         int           // successful requests
+	LatencySum time.Duration // total latency of the successful requests
 	PerNode    []int         // requests per node, in Config.Nodes order
 	FirstError string
 }
@@ -26,7 +27,7 @@ func (p *Phase) Throughput() float64 {
 	if p.Elapsed <= 0 {
 		return 0
 	}
-	return float64(p.Latencies.Count()) / p.Elapsed.Seconds()
+	return float64(p.OK) / p.Elapsed.Seconds()
 }
 
 // ErrorRate is the percentage of requests that failed.
@@ -37,9 +38,13 @@ func (p *Phase) ErrorRate() float64 {
 	return 100 * float64(p.Errors) / float64(p.Ops)
 }
 
-func (p *Phase) AvgLatency() time.Duration { return p.Latencies.Mean() }
-
-func (p *Phase) Percentile(q float64) time.Duration { return p.Latencies.Percentile(q) }
+// AvgLatency is the mean latency of the successful requests.
+func (p *Phase) AvgLatency() time.Duration {
+	if p.OK == 0 {
+		return 0
+	}
+	return p.LatencySum / time.Duration(p.OK)
+}
 
 // combine merges phases that ran one after the other.
 func combine(name string, phases ...Phase) Phase {
@@ -48,7 +53,8 @@ func combine(name string, phases ...Phase) Phase {
 		out.Ops += p.Ops
 		out.Errors += p.Errors
 		out.Elapsed += p.Elapsed
-		out.Latencies.Merge(&p.Latencies)
+		out.OK += p.OK
+		out.LatencySum += p.LatencySum
 		if out.FirstError == "" {
 			out.FirstError = p.FirstError
 		}

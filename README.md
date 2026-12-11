@@ -15,7 +15,7 @@ The `bin/` programs are ready to run on Linux x86-64 (like the lab machines). No
 ./bin/kvserver
 ```
 
-It prints `ready [::]:7001 (epoll server)` and keeps running (Ctrl-C to stop).
+It prints `ready [::]:7001` and keeps running (Ctrl-C to stop).
 
 **2. Run the benchmark on the client machine**, with the 3 nodes' addresses:
 
@@ -25,7 +25,7 @@ It prints `ready [::]:7001 (epoll server)` and keeps running (Ctrl-C to stop).
 
 It runs for about 20 seconds (10 s of SETs, then 10 s of GETs) and prints:
 
-- the **`TOTAL`** row: **throughput** (ops/s) and **average latency** (ms), plus p50/p99/p99.9
+- the **`TOTAL`** row: **throughput** (ops/s) and **average latency** (ms)
 - **`Error rate`**: the percentage of failed requests
 
 Use the machines' fast-network addresses (on the lab machines, `192.168.0.x` on the 10 Gb/s link).

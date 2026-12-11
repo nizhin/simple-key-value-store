@@ -13,5 +13,4 @@ internal/server/epoll_other.go  Stub so the code builds on systems without epoll
 internal/ring/ring.go           Consistent hash ring (150 virtual nodes per node)
 internal/ring/table.go          Read-only copy of the ring for fast lookups by the client
 internal/bench/bench.go         Benchmark logic: workers, SET and GET phases, reply checks
-internal/bench/result.go        Throughput, latency and error-rate calculations
-internal/bench/histogram.go     Latency histogram used for averages and percentiles
+internal/bench/result.go        Throughput, average latency and error-rate calculations

@@ -81,7 +81,8 @@ type worker struct {
 	errors   int
 	firstErr error
 	perNode  []int
-	hist     Histogram
+	ok       int
+	latSum   time.Duration
 
 	// Reused buffers: the timed loop allocates nothing.
 	key, value, req, reply []byte
@@ -191,7 +192,8 @@ func runPhase(name string, workers []*worker, op byte, cfg Config) Phase {
 		for i, n := range w.perNode {
 			p.PerNode[i] += n
 		}
-		p.Latencies.Merge(&w.hist)
+		p.OK += w.ok
+		p.LatencySum += w.latSum
 	}
 	return p
 }
@@ -199,7 +201,7 @@ func runPhase(name string, workers []*worker, op byte, cfg Config) Phase {
 func (w *worker) reset(deadline time.Time) {
 	w.ops, w.errors, w.firstErr = 0, 0, nil
 	clear(w.perNode)
-	w.hist = Histogram{}
+	w.ok, w.latSum = 0, 0
 	for _, nc := range w.nodes {
 		if nc.conn != nil {
 			nc.conn.SetDeadline(deadline)
@@ -236,7 +238,8 @@ func (w *worker) run(op byte, stop *atomic.Bool, deadline time.Time) {
 			}
 			continue
 		}
-		w.hist.Record(latency)
+		w.ok++
+		w.latSum += latency
 	}
 	if op == protocol.OpSet {
 		w.written = w.ops

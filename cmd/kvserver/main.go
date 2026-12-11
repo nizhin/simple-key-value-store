@@ -50,11 +50,7 @@ func main() {
 		srv.Close()
 	}()
 
-	mode := "goroutine-per-connection"
-	if *epoll {
-		mode = "epoll"
-	}
-	fmt.Printf("ready %s (%s server)\n", ln.Addr(), mode) // scripts wait for this line
+	fmt.Printf("ready %s\n", ln.Addr()) // scripts wait for this line
 	if err := srv.Serve(ln); err != nil {
 		log.Fatal(err)
 	}

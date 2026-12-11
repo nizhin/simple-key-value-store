@@ -17,7 +17,7 @@ Below, A B C stand for the 3 node machines' 192.168.0.x addresses.
 
 3. Start one node on each of the 3 node machines (leave each running in its own terminal):
      cd ~/lab-kit && ./kvserver
-   It prints "ready [::]:7001 (epoll server)".
+   It prints "ready [::]:7001".
 
 4. On the client machine, a quick check (should say "Error rate: 0.0000%"):
      ./kvbench -nodes A:7001,B:7001,C:7001 -conns 3 -duration 2s

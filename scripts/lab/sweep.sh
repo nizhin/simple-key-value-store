@@ -28,7 +28,7 @@ CSV=${CSV:-results-$(hostname)-$MODE-$(date +%Y%m%d-%H%M%S).csv}
 threads=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 echo "client $(hostname): $threads CPU threads, load: $(uptime | sed 's/.*load average[s]*: //')"
 echo "nodes: $NODES (server mode: $MODE); $DURATION per phase (SET, then GET); $RUNS runs"
-echo "columns: phase conns ops errors time(s) throughput(ops/s) avg(ms) p50(ms) p99(ms) p99.9(ms)"
+echo "columns: phase conns ops errors time(s) throughput(ops/s) avg(ms)"
 for run in $(seq "$RUNS"); do
   for c in $CONNS; do
     echo "== run $run/$RUNS: $c connections"

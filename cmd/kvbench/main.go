@@ -45,8 +45,8 @@ func main() {
 
 	fmt.Printf("kvbench: %d nodes (%s), %v per phase (SET, then GET), 1 request in flight per connection\n\n",
 		len(cfg.Nodes), strings.Join(cfg.Nodes, ", "), cfg.Duration)
-	const row = "%-5s  %6s  %11s  %7s  %9s  %18s  %8s  %8s  %8s  %10s\n"
-	fmt.Printf(row, "phase", "conns", "ops", "errors", "time (s)", "throughput (ops/s)", "avg (ms)", "p50 (ms)", "p99 (ms)", "p99.9 (ms)")
+	const row = "%-5s  %6s  %11s  %7s  %9s  %18s  %8s\n"
+	fmt.Printf(row, "phase", "conns", "ops", "errors", "time (s)", "throughput (ops/s)", "avg (ms)")
 
 	failed := false
 	var last *bench.Result
@@ -60,8 +60,7 @@ func main() {
 		for _, p := range []*bench.Phase{&res.Set, &res.Get, &res.Total} {
 			fmt.Printf(row, p.Name, strconv.Itoa(n), commas(int64(p.Ops)), strconv.Itoa(p.Errors),
 				fmt.Sprintf("%.3f", p.Elapsed.Seconds()), commas(int64(p.Throughput())),
-				fmt.Sprintf("%.3f", ms(p.AvgLatency())), fmt.Sprintf("%.3f", ms(p.Percentile(0.50))),
-				fmt.Sprintf("%.3f", ms(p.Percentile(0.99))), fmt.Sprintf("%.3f", ms(p.Percentile(0.999))))
+				fmt.Sprintf("%.3f", ms(p.AvgLatency())))
 			if p.Errors > 0 && p.Name != "TOTAL" {
 				failed = true
 			}
@@ -105,15 +104,14 @@ func appendCSV(path string, res *bench.Result) error {
 	w := csv.NewWriter(f)
 	if info.Size() == 0 {
 		w.Write([]string{"time", "nodes", "conns", "value_size", "duration_s", "phase", "ops", "errors", "elapsed_s",
-			"throughput_ops_s", "avg_ms", "p50_ms", "p99_ms", "p999_ms"})
+			"throughput_ops_s", "avg_ms"})
 	}
 	now := time.Now().Format(time.RFC3339)
 	for _, p := range []*bench.Phase{&res.Set, &res.Get, &res.Total} {
 		w.Write([]string{now, strings.Join(res.Config.Nodes, " "), strconv.Itoa(res.Config.Conns),
 			strconv.Itoa(res.Config.ValueSize), fmt.Sprintf("%g", res.Config.Duration.Seconds()), p.Name, strconv.Itoa(p.Ops), strconv.Itoa(p.Errors),
 			fmt.Sprintf("%.4f", p.Elapsed.Seconds()), fmt.Sprintf("%.0f", p.Throughput()),
-			fmt.Sprintf("%.4f", ms(p.AvgLatency())), fmt.Sprintf("%.4f", ms(p.Percentile(0.50))),
-			fmt.Sprintf("%.4f", ms(p.Percentile(0.99))), fmt.Sprintf("%.4f", ms(p.Percentile(0.999)))})
+			fmt.Sprintf("%.4f", ms(p.AvgLatency()))})
 	}
 	w.Flush()
 	return w.Error()
